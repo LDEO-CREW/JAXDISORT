@@ -43,7 +43,7 @@ def test_exprel():
 def test_legendre_p_all():
     x = np.concatenate([np.linspace(-1, 1, 201), np.random.default_rng(0).uniform(-1, 1, 50)])
     for n in (0, 1, 2, 47, 1535):
-        assert np.max(np.abs(np.asarray(_legendre_p_all(n, x)) - sc.special.legendre_p_all(n, x)[0])) < 1e-12
+        assert np.max(np.abs(np.asarray(_legendre_p_all(n, x)) - sc.special.legendre_p_all(n, x)[0])) < 1e-11
 
 
 # ------------------------------------------------- Random configurations -------------------------------------------------

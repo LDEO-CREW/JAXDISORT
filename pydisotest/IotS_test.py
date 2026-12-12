@@ -141,10 +141,10 @@ def test_IotS_reproduces_quadrature_nodes():
             for tau_derivative_order in (0, -1, 1):
                 ref = u_nodes(tau_eval_config, phi_eval, tau_derivative_order)
                 res = u(mu_arr, tau_eval_config, phi_eval, tau_derivative_order)
-                assert np.max(np.abs(res - ref)) < 1e-12 * np.max(np.abs(ref))
+                assert np.max(np.abs(res - ref)) < 1e-11 * np.max(np.abs(ref))
                 ref0 = u0_nodes(tau_eval_config, tau_derivative_order)
                 res0 = u0(mu_arr, tau_eval_config, tau_derivative_order)
-                assert np.max(np.abs(res0 - ref0)) < 1e-12 * np.max(np.abs(ref0))
+                assert np.max(np.abs(res0 - ref0)) < 1e-11 * np.max(np.abs(ref0))
                 assert np.array_equal(
                     flux_up(tau_eval_config, tau_derivative_order),
                     flux_up_nodes(tau_eval_config, tau_derivative_order),
@@ -164,10 +164,10 @@ def test_IotS_call_patterns():
         scale = np.max(np.abs(ref))
         # One `tau` at a time, the top of the atmosphere first, then one `mu` at a time
         for j in range(tau_eval.size):
-            assert np.max(np.abs(u(mu_eval, tau_eval[j], phi_eval) - ref[:, j, :])) < 1e-12 * scale
+            assert np.max(np.abs(u(mu_eval, tau_eval[j], phi_eval) - ref[:, j, :])) < 1e-11 * scale
         for i in range(mu_eval.size):
-            assert np.max(np.abs(u(mu_eval[i], tau_eval, phi_eval) - ref[i])) < 1e-12 * scale
-        assert np.abs(u(mu_eval[1], tau_eval[2], phi_eval[1]) - ref[1, 2, 1]) < 1e-12 * scale
+            assert np.max(np.abs(u(mu_eval[i], tau_eval, phi_eval) - ref[i])) < 1e-11 * scale
+        assert np.abs(u(mu_eval[1], tau_eval[2], phi_eval[1]) - ref[1, 2, 1]) < 1e-11 * scale
 
 
 def test_IotS_u0_and_only_flux():
@@ -182,8 +182,8 @@ def test_IotS_u0_and_only_flux():
         ref = u0(mu_eval, tau_eval, tau_derivative_order)
         scale = np.max(np.abs(ref))
         average = np.mean(u(mu_eval, tau_eval, phi, tau_derivative_order), axis=-1)
-        assert np.max(np.abs(average - ref)) < 1e-12 * scale
-        assert np.max(np.abs(outputs[3](mu_eval, tau_eval, tau_derivative_order) - ref)) < 1e-12 * scale
+        assert np.max(np.abs(average - ref)) < 1e-11 * scale
+        assert np.max(np.abs(outputs[3](mu_eval, tau_eval, tau_derivative_order) - ref)) < 1e-11 * scale
 
     # The actinic fluxes are computed from `u0` at the quadrature nodes whether or not `interpolate_mu=True`
     u0_nodes = _pydisort()[3]
@@ -229,20 +229,20 @@ def test_BDRF_function():
                      ref_IotS[4](mu_eval, tau_eval, phi_eval, tau_derivative_order)),
                 )
                 for res_values, ref_values in pairs:
-                    assert np.max(np.abs(np.subtract(res_values, ref_values))) < 1e-12 * np.max(np.abs(ref_values))
+                    assert np.max(np.abs(np.subtract(res_values, ref_values))) < 1e-11 * np.max(np.abs(ref_values))
                     
     mu = np.abs(mu_eval)
     for function, modes in ((BDRF, BDRF_modes), (lambda mu, neg_mup, dphi: 0.2, [0.2])):
         res, ref = generate_emissivity_from_BDRF(NQuad // 2, function), generate_emissivity_from_BDRF(NQuad // 2, modes)
         res, ref = res(mu), ref(mu) if callable(ref) else ref
-        assert np.max(np.abs(res - ref)) < 1e-12 * np.max(np.abs(ref))
+        assert np.max(np.abs(res - ref)) < 1e-11 * np.max(np.abs(ref))
     emissivity = generate_emissivity_from_BDRF(NQuad // 2, BDRF)
     assert np.array_equal(emissivity(mu[:, None]), emissivity(mu)[:, None])
     assert generate_emissivity_from_BDRF(NQuad // 2, []) == 1
 
     mu, neg_mup = np.abs(mu_eval), np.abs(mu_eval[::-1])
     res, ref = compute_BDRF_Fourier_modes(BDRF, mu, neg_mup, 4), compute_BDRF_Fourier_modes(BDRF_modes, mu, neg_mup, 4)
-    assert np.max(np.abs(res - ref)) < 1e-12 * np.max(np.abs(ref)) and not np.any(ref[2:])
+    assert np.max(np.abs(res - ref)) < 1e-11 * np.max(np.abs(ref)) and not np.any(ref[2:])
 
 
 def test_BC_function():
@@ -266,7 +266,7 @@ def test_BC_function():
     ref[0] = 0.1 + 0.05 * mu
     ref[1] = ref[NQuad + 1] = 0.02 * np.sqrt(1 - mu**2)
     res = compute_BC_Fourier_modes(b_neg_function, mu, 1.0, NQuad + 2)
-    assert np.max(np.abs(res - ref)) < 1e-12 * np.max(np.abs(ref))
+    assert np.max(np.abs(res - ref)) < 1e-11 * np.max(np.abs(ref))
     assert np.array_equal(compute_BC_Fourier_modes(0.1, mu, 1.0, 3), [np.full(mu.size, 0.1), np.zeros(mu.size), np.zeros(mu.size)])
 
 
@@ -278,7 +278,7 @@ def test_IotS_Fourier_error():
         assert np.array_equal(vals, u(mu_eval, tau_eval, phi_eval, tau_derivative_order))
         assert np.ndim(Fourier_error) == 0 and Fourier_error >= 0
     # Fourier modes >= 1 vanish at mu = +-1
-    assert u(np.array([1.0, -1.0]), tau_eval, phi_eval, 0, True)[1] < 1e-12
+    assert u(np.array([1.0, -1.0]), tau_eval, phi_eval, 0, True)[1] < 1e-11
 
 
 # ===== Identity tests =====
@@ -288,8 +288,8 @@ def test_IotS_boundary_conditions():
     print()
     _, _, _, u0, u = _pydisort(interpolate_mu=True)
     mu_down = -np.concatenate([[1e-8], np.abs(mu_eval)])
-    assert np.max(np.abs(u0(mu_down, 0) - b_neg)) <= 1e-12 * b_neg
-    assert np.max(np.abs(u(mu_down, 0, phi_eval) - b_neg)) <= 1e-12 * b_neg
+    assert np.max(np.abs(u0(mu_down, 0) - b_neg)) <= 1e-11 * b_neg
+    assert np.max(np.abs(u(mu_down, 0, phi_eval) - b_neg)) <= 1e-11 * b_neg
 
     BCs = dict(b_pos=b_pos_function, b_neg=b_neg_function, BDRF=[])
     mu_arr, _, _, _, u_nodes = _pydisort(**BCs)
@@ -304,7 +304,7 @@ def test_IotS_boundary_conditions():
         (u0(mu_down, 0), 0.1 - 0.05 * mu_down),
         (u0(mu_up, tau_arr[-1]), compute_BC_Fourier_modes(b_pos_function, mu_up, 1.0, 1)[0]),
     ):
-        assert np.max(np.abs(res - ref)) <= 1e-12 * np.max(np.abs(ref))
+        assert np.max(np.abs(res - ref)) <= 1e-11 * np.max(np.abs(ref))
 
 
 def test_IotS_antiderivative():

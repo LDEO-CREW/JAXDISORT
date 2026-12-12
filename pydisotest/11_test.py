@@ -74,5 +74,5 @@ def test_11a():
         (np.array(flux_down_16layers(tau_test_arr)), np.array(flux_down_1layer(tau_test_arr))),
         (u_16layers(tau_test_arr, phi_arr), u_1layer(tau_test_arr, phi_arr)),
     ):
-        assert np.max(np.abs(ours - ref)) <= 1e-12 * np.max(np.abs(ref))
+        assert np.max(np.abs(ours - ref)) <= 1e-11 * np.max(np.abs(ref))
     # --------------------------------------------------------------------------------------------------

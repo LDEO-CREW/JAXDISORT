@@ -162,8 +162,8 @@ def test_PS_direct_beam():
         closest = radii_arr[l + 1] * np.sqrt(1 - mu0**2)  # Closest distance of the beam to the centre of the Earth
         along_beam = np.sqrt(radii_arr[: l + 2] ** 2 - closest**2)
         slant_tau = np.sum(thickness_arr[: l + 1] * -np.diff(along_beam) / -np.diff(radii_arr[: l + 2]))
-        assert np.abs(flux_down(tau_arr[l])[1] - mu0 * I0 * np.exp(-slant_tau)) <= 1e-12 * mu0 * I0
-    assert np.abs(flux_down(0)[1] - mu0 * I0) <= 1e-12 * mu0 * I0
+        assert np.abs(flux_down(tau_arr[l])[1] - mu0 * I0 * np.exp(-slant_tau)) <= 1e-11 * mu0 * I0
+    assert np.abs(flux_down(0)[1] - mu0 * I0) <= 1e-11 * mu0 * I0
 
 
 def test_PS_derivatives():
@@ -243,7 +243,7 @@ def test_PS_TMS():
             (mu_eval, u_at_mu_NT(mu_eval, taus, phi_arr) - u_at_mu(mu_eval, taus, phi_arr)),
         ):
             ref = np.array([[TMS(mu, tau) for tau in taus] for mu in mus])
-            assert np.max(np.abs(np.reshape(result, ref.shape) - ref)) < 1e-12 * np.max(np.abs(ref))
+            assert np.max(np.abs(np.reshape(result, ref.shape) - ref)) < 1e-11 * np.max(np.abs(ref))
 
 
 # ===== Input-handling tests =====

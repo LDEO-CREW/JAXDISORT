@@ -55,19 +55,13 @@ def _solve_for_coeffs(
     | `b_neg_at_nodes`               | `NFourier x NQuad/2`                         |
     | `use_banded_solver_NLayers`    | scalar                                       |
     """
-    C_collect = _coeffs_kernel(
+    C_collect, singular = _coeffs_kernel(
         G_collect, K_collect, B_collect, mathscr_v_coeffs, scaled_tau_arr_with_0, BDRF_at_nodes, BDRF_at_mu0,
         reflected_beam, beam_arr_with_0, b_pos_at_nodes, b_neg_at_nodes,
         NFourier=NFourier, N=N, Nscoeffs=Nscoeffs, NLayers=NLayers, NBDRF=NBDRF,
         use_banded_solver=(NLayers >= use_banded_solver_NLayers),
     )
-    # A singular system gives non-finite coefficients from finite eigenpairs
-    if (
-        _is_concrete(C_collect, G_collect, K_collect)
-        and not np.all(np.isfinite(np.asarray(C_collect)))
-        and np.all(np.isfinite(np.asarray(G_collect)))
-        and np.all(np.isfinite(np.asarray(K_collect)))
-    ):
+    if _is_concrete(singular) and singular:
         raise np.linalg.LinAlgError("Singular matrix")  # As `np.linalg.solve` raises on the dense path
     return C_collect
 
@@ -78,7 +72,8 @@ def _coeffs_kernel(
     reflected_beam, beam_arr_with_0, b_pos_at_nodes, b_neg_at_nodes, *,
     NFourier, N, Nscoeffs, NLayers, NBDRF, use_banded_solver,
 ):
-    """The computation of `_solve_for_coeffs`, batched over the Fourier modes.
+    """The computation of `_solve_for_coeffs`, batched over the Fourier modes. Also returns whether the system is
+    singular: non-finite coefficients from finite eigenpairs.
 
     The rows of the LHS, i.e. of the boundary and continuity conditions, are those of PythonicDISORT, in its order:
     the top BC, the continuity of the upward then the downward intensity at each interface between layers, and
@@ -105,9 +100,12 @@ def _coeffs_kernel(
         NFourier=NFourier, N=N, Nscoeffs=Nscoeffs, NLayers=NLayers, NBDRF=NBDRF,
     )
     if use_banded_solver:
-        return _block_tridiagonal_solve(D, A_upper, C_lower, RHS)
-    # Dense LHS assembled from the blocks, one batched solve for all Fourier modes
-    return jnp.linalg.solve(_dense_LHS(D, A_upper, C_lower), RHS.reshape(NFourier, -1, 1)).reshape(RHS.shape)
+        C_collect = _block_tridiagonal_solve(D, A_upper, C_lower, RHS)
+    else:
+        # Dense LHS assembled from the blocks, one batched solve for all Fourier modes
+        C_collect = jnp.linalg.solve(_dense_LHS(D, A_upper, C_lower), RHS.reshape(NFourier, -1, 1)).reshape(RHS.shape)
+    singular = ~jnp.all(jnp.isfinite(C_collect)) & jnp.all(jnp.isfinite(G_collect)) & jnp.all(jnp.isfinite(K_collect))
+    return C_collect, singular
 
 
 def _assemble_blocks(

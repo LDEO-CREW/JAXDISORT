@@ -21,6 +21,8 @@ parser.add_argument("--batches", type=int, nargs="+", default=[1, 8, 64, 256])
 parser.add_argument("--NLayers", type=int, default=16)
 parser.add_argument("--repeats", type=int, default=3)
 parser.add_argument("--out", default=None)
+parser.add_argument("--eigh", choices=("default", "QR", "JACOBI"), default="default",
+                    help="Implementation of jax.lax.linalg.eigh (on GPUs the default for small matrices is JACOBI)")
 args = parser.parse_args()
 
 os.environ["JAX_PLATFORMS"] = "cpu" if args.device == "cpu" else "cuda"
@@ -32,6 +34,9 @@ if args.device == "cpu" and args.threads:
 import numpy as np  # noqa: E402
 import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402
+if args.eigh != "default":  # Selects the eigensolver of the eigenproblems of JAXDISORT
+    import functools
+    jax.lax.linalg.eigh = functools.partial(jax.lax.linalg.eigh, implementation=getattr(jax.lax.linalg.EighImplementation, args.eigh))
 import JAXDISORT  # noqa: E402
 from math import pi  # noqa: E402
 
@@ -81,7 +86,7 @@ def timed(function, *inputs):
 
 
 device = jax.devices()[0]
-results = dict(device=str(device), threads=args.threads or os.cpu_count(), NLayers=args.NLayers, runs=[])
+results = dict(device=str(device), threads=args.threads or os.cpu_count(), NLayers=args.NLayers, eigh=args.eigh, runs=[])
 forward = jax.jit(jax.vmap(toa))
 jac = jax.jit(jax.vmap(jacobian, in_axes=(0, 0, 0, None)))
 directions = jnp.asarray(np.random.default_rng(0).normal(size=(Nstate, 2 * args.NLayers)))

@@ -113,7 +113,7 @@ def test_Dc():
 
         net_flux_derivative = flux_up(tau, 1) - np.sum(flux_down(tau, 1), axis=0)
         flux_divergence = (1 - omega_arr[l]) * (Fp_act(tau) + Fm_act(tau) + direct_act_flux - 4 * pi * iso_source)
-        assert np.max(np.abs(net_flux_derivative - flux_divergence)) <= 1e-12 * np.max(np.abs(flux_divergence))
+        assert np.max(np.abs(net_flux_derivative - flux_divergence)) <= 1e-11 * np.max(np.abs(flux_divergence))
 
 
 def test_Dd():

@@ -103,7 +103,12 @@ traced under `jax.jit` or `jax.vmap` and check it against the eager evaluation;
 ## Compatibility
 JAXDISORT runs wherever JAX runs, on CPUs and, with the corresponding JAX installation, on GPUs.
 It is written and verified in double precision. GPUs with fast double precision (e.g. NVIDIA A100 and H100) suit it
-best.
+best. On GPUs, JAX's default eigensolver for small matrices (cuSOLVER's Jacobi method) is slightly less accurate than
+LAPACK: near conservative scattering, radiances on a GPU can differ from those on a CPU by about 1e-9 relative.
+Compiled kernels are cached per configuration (array shapes and options); a process which compiles very many
+distinct configurations should call `jax.clear_caches()` from time to time, since each CPU process can hold only a
+limited number of memory mappings (`vm.max_map_count` on Linux). Batched Jacobians need much memory: on a 40 GB GPU,
+a 7-column Jacobian of 16-layer, 48-stream columns takes about 20 GB per 64 columns.
 
 # Acknowledgements
 

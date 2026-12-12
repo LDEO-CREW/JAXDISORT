@@ -50,7 +50,7 @@ def test_NT_at_quad_nodes():
     for tau_derivative_order in (0, -1, 1):
         ref = u_nodes(tau_eval, phi_eval, tau_derivative_order)
         res = u(mu_arr, tau_eval, phi_eval, tau_derivative_order)
-        assert np.max(np.abs(res - ref)) < 1e-12 * np.max(np.abs(ref))
+        assert np.max(np.abs(res - ref)) < 1e-11 * np.max(np.abs(ref))
 
 
 def test_NT_Fourier_error_passthrough():
@@ -68,16 +68,16 @@ def test_NT_Fourier_error_passthrough():
 
         vals, Fourier_error = u_true(tau_eval, phi_eval, tau_derivative_order, True)
         ref = u_true(tau_eval, phi_eval, tau_derivative_order)
-        assert np.max(np.abs(vals - ref)) <= 1e-12 * np.max(np.abs(ref))
-        assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-12 * Fourier_error_ref
+        assert np.max(np.abs(vals - ref)) <= 1e-11 * np.max(np.abs(ref))
+        assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-11 * Fourier_error_ref
 
         Fourier_error_ref = u_false_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order, True)[1]
         assert np.ndim(Fourier_error_ref) == 0 and Fourier_error_ref >= 0
 
         vals, Fourier_error = u_true_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order, True)
         ref = u_true_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order)
-        assert np.max(np.abs(vals - ref)) <= 1e-12 * np.max(np.abs(ref))
-        assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-12 * Fourier_error_ref
+        assert np.max(np.abs(vals - ref)) <= 1e-11 * np.max(np.abs(ref))
+        assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-11 * Fourier_error_ref
 
 
 # ===== Identity tests =====

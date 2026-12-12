@@ -29,6 +29,9 @@ arguments and measurements that support them, and its status, for later work on 
 - **Caches**: the `cache_asso_leg` argument and its table cache are removed; the remaining caches are kept only where
   they still save time per call (measured at Gate C).
 - **`exprel`** (no JAX equivalent) is a public function of `subroutines.py`.
+- **Test tolerances** (user, 2026-12-12): the 1e-12 tolerances of PythonicDISORT's tests (consistency and identity
+  checks) are unified to 1e-11, stricter than necessary as they were; with the Jacobi eigensolver of GPUs one
+  consistency check reached 2.4e-12 (IotS at the quadrature nodes). Comparisons with Stamnes' DISORT are unchanged.
 - **Accuracy yardstick** (user, 2026-12-12): PythonicDISORT is more accurate than required; intensity errors must stay
   far below 1%, and the accuracy of Stamnes' FORTRAN DISORT (single precision) informs what is truly required.
 
@@ -89,7 +92,22 @@ user chose plain block Thomas since such errors are far below what radiances nee
     about 1e-16, except 3.6e-11 for the retrieval configuration, whose mode 0 is ill-conditioned (bound 1e-9); `jacfwd`
     against `jacrev` and finite differences column by column; derivatives with respect to tau, phi and mu; the
     autodiff tau-derivative equals the analytic one (`tau_derivative_order = 1`).
-  - The whole suite in one process exhausted `vm.max_map_count` (65530 memory mappings) with compiled kernels and
-    aborted; `conftest.py` now frees them after each test module (`jax.clear_caches()`).
-- Remaining: the full suite in jit and vmap modes after the fixes; `JAX_reference_test.py` in the full suite;
-  Gate C (`--jaxdisort-mode=bench`), Gate D (`JAX_gpu_test.py`, `bench/columns.py`).
+  - Compiled kernels accumulate: the whole suite in one process exhausted `vm.max_map_count` (65530 memory mappings)
+    and aborted, so `conftest.py` frees them after each test (`jax.clear_caches()`). A long-running process which
+    compiles many distinct configurations needs the same.
+- **Reference equivalence** (`JAX_reference_test.py`): 40 random configurations over every feature combination agree
+  with PythonicDISORT 2.0.1 to 1e-10 relative in every output (all `tau_derivative_order`s, at the quadrature nodes and
+  by IotS, actinic fluxes, Fourier errors); in the resonant case (mu0 at a quadrature node) the eigenbasis
+  pseudo-inverse agrees with PythonicDISORT's SVD pseudo-inverse to 1.3e-12 in the intensity.
+- **GPU** (A100-SXM4-40GB): JAX's default eigensolver for small batched matrices on GPUs is cuSOLVER's Jacobi method
+  (residual 1.1e-14 of the norm, against 1.4e-15 for LAPACK). On the retrieval configuration (48 streams, omega up to
+  0.99999) the GPU radiances differ from the CPU's (which match PythonicDISORT to 3e-14) by up to 7e-10 relative; the QR
+  eigensolver would bring them to 9e-12 at 3% (Jacobians) to 16% (forward) of the throughput. The user kept the default
+  as long as intensities stay accurate to 1% (2026-12-12); `JAX_gpu_test.py` bounds GPU against CPU by 1e-7, about the
+  accuracy of Stamnes' single-precision DISORT.
+- **Throughput** (`bench/columns.py`, retrieval configuration, A100, preliminary: measured with the CPU busy):
+  forward 46 columns/s at batch 1, 854 at 64, 1069 at 256; 7-column forward-mode Jacobians 31, 161 at 64; PythonicDISORT
+  0.3-0.5 s per forward on one core. A 7-column Jacobian of 64 columns peaks at 20 GB (block Thomas keeps the
+  elimination factors of every layer, mode, tangent and column): chunk Jacobians by about 64 columns on a 40 GB GPU.
+- Remaining: the full suite in jit and vmap modes after the fixes; Gate C (`--jaxdisort-mode=bench`); clean
+  throughput measurements (CPU 1 and 12 threads, GPU) on an idle machine.

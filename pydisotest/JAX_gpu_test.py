@@ -11,10 +11,14 @@ import pytest
 # Forward values and forward-mode derivatives on the GPU (cuSOLVER's Jacobi eigensolver for the small symmetric
 # eigenproblems, batched LU for the block solves) against the CPU (LAPACK), and a batch of columns under `jax.vmap` on
 # the GPU against each column on the CPU. Skipped without a GPU.
+# The Jacobi eigensolver is less accurate than LAPACK's (residual 1.1e-14 against 1.4e-15 of the norm): near conservative
+# scattering the GPU radiances differ from the CPU's by up to 7e-10 relative (the QR eigensolver would bring them to
+# 9e-12 at 3% to 16% of the throughput). JAX's default was kept (2026-12-12) as long as intensities stay accurate to 1%;
+# the bound below, 1e-7, is about the accuracy of the single-precision DISORT of Stamnes.
 
 GPUS = [device for device in jax.devices() if device.platform == "gpu"]
 pytestmark = pytest.mark.skipif(not GPUS, reason="no GPU")
-RTOL = 1e-12
+RTOL = 1e-7
 
 
 def retrieval_inputs(NLayers=16, tau_bot=10.0, omega_top=0.99999, NQuad=48):
