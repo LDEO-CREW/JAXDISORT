@@ -164,23 +164,61 @@ After the optimizations above, cuSOLVER's and cuBLAS's batched small-matrix kern
 at the retrieval configuration (batch 256: Jacobi `eigh` on 24 x 24 blocks 49 ms, block Thomas's LU and triangular
 solves on 48 x 48 blocks about 50 ms, of 192 ms), and layout transposes around these calls another 10%. The user has
 experience with Triton and would consider writing kernels specialized for these, provided they are standalone and can
-be swapped in and out. That is plausible:
+be swapped in and out. That is plausible.
 
+**The problems** (N = NQuad/2 = 24; retrieval configuration at batch 256: 256 columns x 32 Fourier modes x 16 layers):
+
+| Where | Problem, per instance | Instances | GPU time (batch 256) |
+|---|---|---|---|
+| `_gen_and_part_sols_kernel` (eigen step) | Cholesky `X_o = L L^T` (N x N); `M = L^T X_e L`; symmetric eigendecomposition of `M` (cuSOLVER Jacobi); `L^-T V` (triangular solve); the beam's particular solution, an N x N LU solve with one right-hand side | 131,072 independent (column, mode, layer) | `eigh` 49 ms; the rest about 15 ms |
+| `_block_tridiagonal_eliminate`, `_forward`, `_back` (block Thomas) | For each layer in turn: LU with partial pivoting of the reduced 2N x 2N diagonal block; its solve with N + 1 right-hand sides (`Y`, `z`); the Schur update of the next block's upper half, `(A_upper Y) C_lower`; then back substitution up the layers | 8,192 independent (column, mode) systems, each a sequence of 16 dependent steps | about 74 ms (LU 32, triangular solves 21, the rest copies and updates) |
+
+**Why they are "small" despite batching.** Batching multiplies the number of problems, not their size. Each matrix is
+4.6 KB (24 x 24) or 18 KB (48 x 48) in float64, so it fits in one streaming multiprocessor's registers or shared
+memory, and its O(n^3) work on O(n^2) data is about n/24 flop per byte (an LU read and written once): about
+2 flop/byte for the 48 x 48 LU, below the A100's FP64 ridge point (about 6 flop/byte). The work is therefore bound by memory traffic unless a matrix stays
+on chip from start to finish. The vendor routines instead run each stage as its own kernel, every one streaming the
+whole batch through HBM: LU panels, pivots to permutation, the row permutation, two triangular solves; XLA adds the
+Schur products, slices and layout transposes (row-major to the column-major the libraries expect). They are tuned
+for larger matrices, and cuSOLVER's batched Jacobi (n <= 32) runs its sweeps in several launches. Block Thomas
+compounds this: its layers form a sequential recurrence, so each of the 16 steps launches about 20 kernels. At batch
+256 one layer's LU takes 1.9 ms against 0.2 ms to read and write its blocks once at full bandwidth. At batch 1 the
+same launches run with little work each, and the GPU is mostly idle.
+
+**What successful kernels would do.**
+- Block Thomas, one kernel for all layers: one Triton program per (column, mode) system, or a few per program; a loop
+  over the layers inside the kernel. Each layer loads its blocks once (2N x 2N padded to 64 x 64; Triton's tiles are
+  powers of two), factors the reduced block on chip with partial pivoting as now (column arg-max and row swap by
+  masked or one-hot operations), solves for `[last N columns of the identity, z]`, writes `Y`, `z` and the
+  factorization, and applies the Schur update to the next block. The back substitution reloads `Y`, `z` and
+  `C_lower` in a reverse loop. A second entry point does the forward and back substitutions alone, for the 7
+  tangents at once, from the stored factorization. Bounds at batch 256 (estimates): about 4e10 flop (4 ms at the FP64
+  peak) and about 11 GB of HBM traffic (7 ms), against 74 ms measured; at batch 1, one launch instead of about 330.
+- Eigen step, one kernel per small problem (or several per program, 24 x 24 padded to 32 x 32): on chip, Cholesky,
+  `M = L^T X_e L`, cyclic Jacobi sweeps (parallel round-robin rotations, about 8 sweeps to float64 convergence)
+  accumulating `V`, then `L^-T V`; one read of `X_o` and `X_e`, one write of `K^2` and the eigenvectors. Bounds at
+  batch 256 (estimates): about 1e11 flop (13 ms at the FP64 peak) and 1.8 GB (1.2 ms), against about 64 ms measured.
+  Replacing only `eigh` is the smaller step.
+- Both: the same inputs and outputs as the JAX functions they replace (layers first; batch axes flattened by the
+  wrapper), so the `custom_jvp` rule and the tests are unchanged; float64, and float32 for Part 2 (check Triton's
+  float64 support for `tl.dot`, or use broadcast-and-sum products). Accuracy at least as good as now: block Thomas
+  passes `JAX_banded_solver_test.py`; the eigensolver matches cuSOLVER's Jacobi (residual 1.1e-14 of the norm) or
+  better (LAPACK 1.4e-15). Acceptance: the eager, jit and vmap suites, `JAX_gpu_test.py`, and `bench/columns.py`
+  against the JAX implementation.
+
+**Integration.**
 - **Routes** (JAX 0.12.1): Pallas with its Triton backend (`jax.experimental.pallas.triton`; installed;
   `pallas_call` supports `vmap`); `jax-triton` (kernels in Triton's own language; a separate install); or a kernel
-  compiled outside JAX and called through XLA's FFI (`jax.ffi.ffi_call`, whose `vmap_method` handles batching). The
-  kernels must handle float64, and float32 for Part 2.
-- **Swap points**: block Thomas (`_block_tridiagonal_eliminate`, `_forward`, `_back` in `_solve_for_coeffs.py`; one
-  kernel per (column, mode) system could run all the layers, fusing the per-layer LU, the N + 1 right-hand-side solve
-  and the Schur update, which XLA now launches as about 20 kernels per layer), and the eigen step (`eigh` of the
-  24 x 24 symmetric matrices in `_gen_and_part_sols_kernel`, or the whole Cholesky route around it). The JAX
-  implementation stays the reference, the CPU path and the default; a switch (user-toggleable) selects the kernels.
+  compiled outside JAX and called through XLA's FFI (`jax.ffi.ffi_call`, whose `vmap_method` handles batching).
+- **Swap points**: the three block-Thomas functions above, and `eigh` (or the whole Cholesky route) in
+  `_gen_and_part_sols_kernel`. The JAX implementation stays the reference, the CPU path and the default; a switch
+  (user-toggleable) selects the kernels.
 - **Derivatives**: block Thomas needs none for forward mode, since its `custom_jvp` rule calls the same three
   functions for the tangents; reverse mode needs their transposes (substitutions with the transposed factors) or a
-  `custom_vjp`. A custom `eigh` needs the standard JVP rule (from its eigenpairs), about 10 lines.
-- **Expected gain** (an estimate, not measured): the per-layer LU moves about 0.3 GB at batch 256, 0.2 ms at the
-  A100's bandwidth against 1.9 ms measured; if the kernels approach such bounds, 20 to 35% of the time at large
-  batches, and more at batch 1, where launches dominate.
+  `custom_vjp`. A custom `eigh` needs the standard JVP rule (from its eigenpairs), about 10 lines; a kernel for the
+  whole Cholesky route needs a rule for the whole map.
+- **Expected gain** (an estimate, not measured): if the kernels came within a few times of the bounds above, 20 to 35%
+  of the time at large batches (the remaining half is other work), and more at batch 1, where launches dominate.
 
 ## Part 2 preparation (float32 branch)
 
