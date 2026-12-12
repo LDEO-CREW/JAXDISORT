@@ -1,8 +1,27 @@
 import numpy as np
 import scipy as sc
+import jax
+import jax.numpy as jnp
+from jax import lax
 import warnings
 from math import pi
 from functools import lru_cache
+
+
+# ---------------------------------------------- Precision-dependent constants ----------------------------------------------
+# JAXDISORT computes in double precision (see `__init__.py`); these thresholds are tuned for it.
+_DTYPE = jnp.float64
+_SHORTCUT_THRESHOLD = 1e-8          # |omega * weighted Legendre coefficient| at or below which a (mode, layer) pair does not scatter
+_RESONANCE_THRESHOLD = 1e-8         # |eigenvalue + 1 / mu0| below which the particular solution is resonant
+_IOTS_NEAR_SINGULAR = 0.01          # |1 - mu * rate| below which the integration of the source function uses `exprel`
+_IMS_TAYLOR_RADIUS = 1.0            # |z| below which the IMS correction evaluates phi2(z) by its Taylor series
+_MU_SNAP = 1e-8                     # |mu| below which the intensity is evaluated at |mu| = `_MU_SNAP`
+_FOURIER_ERROR_FLOOR = 1e-8         # Relative magnitude below which the intensity is ignored by the Fourier error
+_EXPREL_SERIES_CUTOFF = 0.1         # |x| below which `exprel` uses its Taylor series
+_EXPREL_SERIES_ORDER = 10           # Degree of that Taylor series; its truncation error is below 1e-19 at the cutoff
+_OMEGA_WARNING = 1e-6               # Warn if a delta-scaled single-scattering albedo exceeds 1 minus this
+_LEG_COEFF_WARNING = 0.95           # Warn if a delta-scaled Legendre coefficient exceeds this in magnitude
+# ----------------------------------------------------------------------------------------------------------------------------
 
 
 def affine_transform_poly_coeffs(poly_coeffs, a_arr, b_arr):
@@ -12,7 +31,7 @@ def affine_transform_poly_coeffs(poly_coeffs, a_arr, b_arr):
     Parameters
     ----------
     poly_coeffs : 2darray
-        Array with columns [C_0, C_1, ..., C_n]. 
+        Array with columns [C_0, C_1, ..., C_n].
         The rows correspond to different affine transformations.
     a_arr : array
         Scale factors.
@@ -22,19 +41,19 @@ def affine_transform_poly_coeffs(poly_coeffs, a_arr, b_arr):
     Returns
     -------
     transformed_poly_coeffs : 2darray
-        Array with columns [D_0, D_1, ..., D_n]. 
+        Array with columns [D_0, D_1, ..., D_n].
         The rows correspond to different affine transformations.
     """
-    if np.any(a_arr == 0):
+    if _is_concrete(a_arr) and np.any(np.asarray(a_arr) == 0):
         raise ValueError("The scale factors must be non-zero.")
-    
+
     Ntransformations, Ncoeffs = np.shape(poly_coeffs)
-    if Ncoeffs == 1:
+    if Ncoeffs <= 1:  # Also no coefficients, as for no isotropic source
         return poly_coeffs
 
     if Ncoeffs == 2:
         a_inv = 1 / a_arr
-        return np.stack(
+        return jnp.stack(
             [poly_coeffs[:, 0] + (a_inv * -b_arr) * poly_coeffs[:, 1], a_inv * poly_coeffs[:, 1]], axis=1
         )
 
@@ -43,20 +62,21 @@ def affine_transform_poly_coeffs(poly_coeffs, a_arr, b_arr):
         pascal = sc.linalg.pascal(Ncoeffs, kind="upper")
         pow_for_shifts = np.triu(Ncoeffs_arange[None, :] - Ncoeffs_arange[:, None])
 
+        # The powers are taken by repeated multiplication, whose derivative is finite where the base is 0
         T = (
             pascal[None, :, :]
-            * (1 / a_arr)[:, None, None] ** (Ncoeffs_arange[None, None, :])
-            * (-b_arr[:, None, None]) ** pow_for_shifts[None, :, :]
+            * _int_powers(1 / a_arr, Ncoeffs).T[:, None, :]
+            * _int_powers(-b_arr, Ncoeffs).T[:, pow_for_shifts]
         )  # Transformation matrix for the polynomial coefficients
 
-        return np.einsum("lij, lj -> li", T, poly_coeffs)
+        return jnp.einsum("lij, lj -> li", T, poly_coeffs)
 
 
 
 def atleast_2d_append(*arys):
-    """View inputs as arrays with at least two dimensions. 
+    """View inputs as arrays with at least two dimensions.
     Dimensions are added as necessary to the back of the shape tuple rather than to the front.
-        
+
         This is exactly NumPy's ``numpy.atleast_2d`` function but altered to add dimensions to the back of the shape tuple rather than to the front.
         View the documentation for ``numpy.atleast_2d`` at https://numpy.org/doc/stable/reference/generated/numpy.atleast_2d.html.
 
@@ -69,19 +89,17 @@ def atleast_2d_append(*arys):
 
     Returns
     -------
-    res, res2, ... : ndarray
+    res, res2, ... : Array
         An array, or list of arrays, each with ``a.ndim >= 2``.
-        Copies are avoided where possible, and views with two or more
-        dimensions are returned.
 
     """
     res = []
     for ary in arys:
-        ary = np.asanyarray(ary)
+        ary = jnp.asarray(ary)
         if ary.ndim == 0:
             result = ary.reshape(1, 1)
         elif ary.ndim == 1:
-            result = ary[:, np.newaxis]
+            result = ary[:, None]
         else:
             result = ary
         res.append(result)
@@ -95,10 +113,11 @@ def atleast_2d_append(*arys):
 def blackbody_contrib_to_BCs(T, WVNMLO, WVNMHI, **kwargs):
     """Compute the blackbody emission ``B_Planck``, with units W / (m^2 sr), at each temperature in ``T``,
     integrated over the wavenumber interval.
-    This convenience function is provided to help match the inputs for Stamnes' DISORT to those for PythonicDISORT.
+    This convenience function is provided to help match the inputs for Stamnes' DISORT to those for JAXDISORT.
     Multiply ``B_Planck`` by the emissivity of a boundary to get its thermal emission contribution to that boundary's
-    source (``b_pos`` or ``b_neg``). For the bottom boundary, ``PythonicDISORT.subroutines.generate_emissivity_from_BDRF``
+    source (``b_pos`` or ``b_neg``). For the bottom boundary, ``JAXDISORT.subroutines.generate_emissivity_from_BDRF``
     computes the emissivity.
+    It integrates with SciPy and is therefore not traceable by JAX.
 
     Parameters
     ----------
@@ -121,7 +140,7 @@ def blackbody_contrib_to_BCs(T, WVNMLO, WVNMHI, **kwargs):
 
 
 def calculate_nu(mu, phi, mu_p, phi_p):
-    """Calculates the cosine of the scattering angle ``nu`` 
+    """Calculates the cosine of the scattering angle ``nu``
     between incident direction ``(mu_p, phi_p)`` and outgoing direction ``(mu, phi)``.
 
     Parameters
@@ -137,17 +156,17 @@ def calculate_nu(mu, phi, mu_p, phi_p):
 
     Returns
     -------
-    nu : ndarray
+    nu : Array
         Cosine of scattering angles which axes capture variation with ``mu, phi, mu_p, phi_p`` respectively.
 
     """
-    mu, phi, mu_p, phi_p = np.atleast_1d(mu, phi, mu_p, phi_p)
-    nu = mu_p[None, None, :, None] * mu[:, None, None, None] + np.sqrt(1 - mu_p**2)[
+    mu, phi, mu_p, phi_p = (jnp.atleast_1d(x) for x in (mu, phi, mu_p, phi_p))
+    nu = mu_p[None, None, :, None] * mu[:, None, None, None] + _safe_sqrt(1 - mu_p**2)[
         None, None, :, None
-    ] * np.sqrt(1 - mu**2)[:, None, None, None] * np.cos(
+    ] * _safe_sqrt(1 - mu**2)[:, None, None, None] * jnp.cos(
         phi_p[None, None, None, :] - phi[None, :, None, None]
     )
-    return np.squeeze(nu)
+    return jnp.squeeze(nu)
 
 
 
@@ -179,7 +198,7 @@ def Clenshaw_Curtis_quad(Nphi, c=0, d=(2 * pi)):
     Nphi_pos = Nphi // 2
     phi_arr_pos = np.cos(pi * np.arange(Nphi_pos) / Nphi)
     phi_arr = np.concatenate([-phi_arr_pos, [0], np.flip(phi_arr_pos)])
-    diff = prepend(2 / (1 - 4 * np.arange(1, Nphi_pos + 1) ** 2), Nphi_pos, 2)
+    diff = np.concatenate([[2], 2 / (1 - 4 * np.arange(1, Nphi_pos + 1) ** 2)])
     weights_phi_pos = sc.fft.idct(diff, type=1)
     weights_phi_pos[0] /= 2
     full_weights_phi = np.hstack((weights_phi_pos, np.flip(weights_phi_pos[:-1])))
@@ -190,48 +209,57 @@ def Clenshaw_Curtis_quad(Nphi, c=0, d=(2 * pi)):
 
 def compute_BC_Fourier_modes(b, mu, phi0, NFourier, Nphi=256):
     """Computes the first ``NFourier`` Fourier modes of a boundary condition (``b_pos`` or ``b_neg``)
-    as ``pydisort`` does, e.g. to check their convergence in ``Nphi_bpos`` or ``Nphi_bneg``.
+    as ``jaxdisort`` does, e.g. to check their convergence in ``Nphi_bpos`` or ``Nphi_bneg``.
 
     Parameters
     ----------
     b : float or function
-        The boundary condition as input into ``pydisort``.
+        The boundary condition as input into ``jaxdisort``.
     mu : array or float
         Cosines of the polar angles (``mu > 0``); ``b_neg`` pertains to the downward direction ``-mu``.
     phi0 : float
-        Same as the input into ``pydisort``.
+        Same as the input into ``jaxdisort``.
     NFourier : int
         Number of Fourier modes.
     Nphi : optional, int
-        Same as ``Nphi_bpos`` or ``Nphi_bneg`` in ``pydisort``; used only if ``b`` is a function.
+        Same as ``Nphi_bpos`` or ``Nphi_bneg`` in ``jaxdisort``; used only if ``b`` is a function.
 
     Returns
     -------
     2darray
         The Fourier modes, with axes corresponding to variation with the mode and ``mu`` respectively.
-        A float, or a function which does not vary with ``phi``, has only the zeroth mode.
+        A float, or a function which does not vary with ``phi`` (determined only where its values are not traced),
+        has only the zeroth mode.
     """
-    mu = np.atleast_1d(mu)
     if callable(b):
         phi, Fourier_weights = _Fourier_weights(Nphi, NFourier)
-        values = np.broadcast_to(b(mu[:, None], np.mod(phi0 + phi, 2 * pi)[None, :]), (mu.size, Nphi))
+        # A NumPy function is called with NumPy arguments where they are not traced
+        if _is_concrete(mu, phi0):
+            mu = np.atleast_1d(np.asarray(mu, dtype=float))
+            phi_args = np.mod(float(phi0) + phi, 2 * pi)
+        else:
+            mu = jnp.atleast_1d(mu)
+            phi_args = jnp.mod(phi0 + phi, 2 * pi)
+        values = b(mu[:, None], phi_args[None, :])
+        if not _is_concrete(values):
+            return (jnp.broadcast_to(values, (mu.size, Nphi)) @ Fourier_weights).T
+        values = np.broadcast_to(np.asarray(values), (mu.size, Nphi))
         if not np.all(values == values[:, :1]):
-            return (values @ Fourier_weights).T
+            return jnp.asarray((values @ Fourier_weights).T)
         b = values[:, 0]
-    modes = np.zeros((NFourier, mu.size))
-    modes[0] = b
-    return modes
+    mu = jnp.atleast_1d(mu)
+    return jnp.zeros((NFourier, mu.size)).at[0].set(b)
 
 
 
 def compute_BDRF_Fourier_modes(BDRF, mu, neg_mup, NFourier, Nphi_BDRF=192):
     """Computes the first ``NFourier`` Fourier modes of the Bi-Directional Reflectance Function (BDRF)
-    as ``pydisort`` does, e.g. to check their convergence in ``Nphi_BDRF``.
+    as ``jaxdisort`` does, e.g. to check their convergence in ``Nphi_BDRF``.
 
     Parameters
     ----------
     BDRF : list or function
-        The BDRF as input into ``pydisort``.
+        The BDRF as input into ``jaxdisort``.
     mu : array or float
         Cosines of the polar angles of the reflected directions.
     neg_mup : array or float
@@ -239,7 +267,7 @@ def compute_BDRF_Fourier_modes(BDRF, mu, neg_mup, NFourier, Nphi_BDRF=192):
     NFourier : int
         Number of Fourier modes.
     Nphi_BDRF : optional, int
-        Same as the input into ``pydisort``; used only if ``BDRF`` is a function.
+        Same as the input into ``jaxdisort``; used only if ``BDRF`` is a function.
 
     Returns
     -------
@@ -247,31 +275,37 @@ def compute_BDRF_Fourier_modes(BDRF, mu, neg_mup, NFourier, Nphi_BDRF=192):
         The Fourier modes, with axes corresponding to variation with the mode, ``mu`` and ``neg_mup`` respectively.
         Modes beyond the length of a list are zero.
     """
-    mu, neg_mup = np.atleast_1d(mu), np.atleast_1d(neg_mup)
+    # A NumPy function is called with NumPy arguments where they are not traced
+    if _is_concrete(mu, neg_mup):
+        mu, neg_mup = np.atleast_1d(np.asarray(mu, dtype=float)), np.atleast_1d(np.asarray(neg_mup, dtype=float))
+    else:
+        mu, neg_mup = jnp.atleast_1d(mu), jnp.atleast_1d(neg_mup)
+    shape = (mu.size, neg_mup.size)
     if callable(BDRF):
         phi_BDRF, Fourier_weights = _Fourier_weights(Nphi_BDRF, NFourier)
-        BDRF_values = np.broadcast_to(
+        BDRF_values = jnp.broadcast_to(
             BDRF(mu[:, None, None], neg_mup[None, :, None], phi_BDRF[None, None, :]),
-            (mu.size, neg_mup.size, Nphi_BDRF),
+            shape + (Nphi_BDRF,),
         )
-        return np.moveaxis(BDRF_values @ Fourier_weights, -1, 0)
-    modes = np.zeros((NFourier, mu.size, neg_mup.size))
-    for m, mode in enumerate(BDRF[:NFourier]):
-        if not np.isscalar(mode):  # A scalar mode is a constant function
+        return jnp.moveaxis(BDRF_values @ Fourier_weights, -1, 0)
+    modes = []
+    for mode in BDRF[:NFourier]:
+        if callable(mode):  # A mode which is not a function is a constant function
             mode = mode(mu, neg_mup)
-            if not np.shape(mode) == modes.shape[1:]:
+            if not np.shape(mode) == shape:
                 raise ValueError(
                     "The functions in the `BDRF` list must return arrays of the shape of the outer product of their arguments."
                 )
-        modes[m] = mode
-    return modes
+        modes.append(jnp.broadcast_to(jnp.asarray(mode, dtype=_DTYPE), shape))
+    modes += [jnp.zeros(shape)] * (NFourier - len(modes))
+    return jnp.stack(modes) if modes else jnp.zeros((0,) + shape)
 
 
 
 def compute_Chapman_factors(mu0, radii_arr):
     """Compute Chapman factors of the direct beam in a spherical atmosphere, for the pseudo-spherical correction.
     Refer to section 4.2 of the Comprehensive Documentation.
-    
+
     Parameters
     ----------
     mu0 : float
@@ -286,33 +320,55 @@ def compute_Chapman_factors(mu0, radii_arr):
         Chapman factors. Entry [i, j] is the ratio of the slant path to the vertical path across layer j for the beam which
         reaches the bottom of layer i at the polar angle arccos(``mu0``); it is zero if layer j is below layer i.
     """
-    NLayers = np.shape(radii_arr)[0] - 1  # This relationship with `NLayers` is verified in `pydisort`
+    NLayers = np.shape(radii_arr)[0] - 1  # This relationship with `NLayers` is verified in `jaxdisort`
     # The Chapman factors do not depend on the unit of length, so the radii are scaled by the top (largest) radius
     # to lie in (0, 1], which prevents overflow when they are squared or summed below
     radii_arr = radii_arr / radii_arr[0]
     # The beam which reaches the bottom of layer i is closest to the centre of the planet at the distance `closest[i]`,
     # and it crosses the boundary of radius r at the distance sqrt(r^2 - closest[i]^2) along the beam from that point
-    closest = np.sqrt(1 - mu0 * mu0) * radii_arr[1:]    # (NLayers,)
-    along_beam = np.sqrt(                               # (NLayers, NLayers + 1)
-        np.maximum(
-            (radii_arr[None, :] - closest[:, None])
-            * (radii_arr[None, :] + closest[:, None]),
-            0,
-        )
+    closest = _safe_sqrt(1 - mu0 * mu0) * radii_arr[1:]    # (NLayers,)
+    along_beam = _safe_sqrt(                                # (NLayers, NLayers + 1)
+        (radii_arr[None, :] - closest[:, None])
+        * (radii_arr[None, :] + closest[:, None])
     )
     # The slant path across a layer is the difference of `along_beam` between its boundaries and the vertical path
     # is the difference of their radii; the ratio is written as below to avoid subtracting nearly equal numbers
-    return np.divide(
-        (radii_arr[:-1] + radii_arr[1:])[None, :],
-        along_beam[:, :-1] + along_beam[:, 1:],
-        out=np.zeros((NLayers, NLayers)),
-        where=np.tri(NLayers, dtype=bool),
+    above = np.tri(NLayers, dtype=bool)
+    return jnp.where(
+        above,
+        (radii_arr[:-1] + radii_arr[1:])[None, :] / jnp.where(above, along_beam[:, :-1] + along_beam[:, 1:], 1),
+        0,
     )
 
 
 
-# The cached nodes and weights are never modified: `Gauss_Legendre_quad` returns new arrays.
-_roots_legendre = lru_cache(maxsize=32)(sc.special.roots_legendre)
+def exprel(x):
+    """The relative error exponential (e^x - 1) / x, which equals 1 at x = 0,
+    as ``scipy.special.exprel`` but traceable by JAX. Within ``|x| < 0.1`` it is evaluated by its Taylor series,
+    so that it and its derivatives are accurate to rounding everywhere.
+
+    Parameters
+    ----------
+    x : array or float
+        Arguments.
+
+    Returns
+    -------
+    Array
+        (e^x - 1) / x, of the same shape as ``x``.
+    """
+    x = jnp.asarray(x, dtype=_DTYPE)
+    small = jnp.abs(x) < _EXPREL_SERIES_CUTOFF
+    # Each branch is evaluated only at arguments where it is safe, so that neither produces NaN derivatives
+    x_small = jnp.where(small, x, 0)
+    x_large = jnp.where(small, 1, x)
+    series = 1.0
+    for k in range(_EXPREL_SERIES_ORDER, 0, -1):  # Horner evaluation of sum_k x^k / (k + 1)!
+        series = 1 + x_small / (k + 1) * series
+    return jnp.where(small, series, jnp.expm1(x_large) / x_large)
+
+
+
 def Gauss_Legendre_quad(N, c=0, d=1):
     """Generates Gauss-Legendre quadrature zero points and weights for integration from c to d.
 
@@ -333,7 +389,7 @@ def Gauss_Legendre_quad(N, c=0, d=1):
         Quadrature weights.
 
     """
-    mu_arr_pos, W = _roots_legendre(int(N))
+    mu_arr_pos, W = sc.special.roots_legendre(int(N))
 
     return transform_interval(mu_arr_pos, c, d, -1, 1), transform_weights(W, c, d, -1, 1)
 
@@ -341,7 +397,7 @@ def Gauss_Legendre_quad(N, c=0, d=1):
 
 def generate_diff_act_flux_funcs(u0):
     """Generates the up and down diffuse actinic flux functions respectively.
-    This is a use case of the ``u0`` function which is an output of ``pydisort``.
+    This is a use case of the ``u0`` function which is an output of ``jaxdisort``.
     The reclassification of delta-scaled actinic flux is automatically performed.
     The computation of actinic fluxes is similar to that of energetic fluxes
     and the latter is discussed in section 3.8 of the Comprehensive Documentation.
@@ -350,7 +406,7 @@ def generate_diff_act_flux_funcs(u0):
     ----------
     u0 : func
         Zeroth Fourier mode of the intensity.
-        See the fourth "return" of the ``pydisort`` function
+        See the fourth "return" of the ``jaxdisort`` function
         (which may have been called with ``interpolate_mu=True``).
 
     Returns
@@ -376,13 +432,13 @@ def generate_diff_act_flux_funcs(u0):
 
     # Note that the zeroth axis of the array u0(tau) captures variation with mu
     def flux_act_up(tau, tau_derivative_order=0):
-        return np.squeeze(2 * pi * GL_weights @ u0(tau, tau_derivative_order)[:N])[()]
+        return jnp.squeeze(2 * pi * GL_weights @ u0(tau, tau_derivative_order)[:N])[()]
 
     def flux_act_down_diffuse(tau, tau_derivative_order=0):
         # `u0` is evaluated first and it validates `tau` and `tau_derivative_order` (no need to repeat the validation here)
         result_without_reclassification = 2 * pi * GL_weights @ u0(tau, tau_derivative_order)[N:]
         act_dscale_reclassification = u0._act_dscale_reclassification(tau, tau_derivative_order)
-        return np.squeeze(result_without_reclassification + act_dscale_reclassification)[()]
+        return jnp.squeeze(result_without_reclassification + act_dscale_reclassification)[()]
 
     flux_act_up.tau_arr = flux_act_down_diffuse.tau_arr = u0.tau_arr
     return flux_act_up, flux_act_down_diffuse
@@ -393,7 +449,7 @@ def generate_emissivity_from_BDRF(N, BDRF, Nphi_BDRF=192):
     """Use Kirchhoff's law of thermal radiation to determine the (directional) emissivity
     of the surface given the Bi-Directional Reflectance Function (BDRF).
     This computation is automatic and internal to Stamnes' DISORT.
-    This function supplements ``PythonicDISORT.subroutines.blackbody_contrib_to_BCs``.
+    This function supplements ``JAXDISORT.subroutines.blackbody_contrib_to_BCs``.
 
     Parameters
     ----------
@@ -401,10 +457,10 @@ def generate_emissivity_from_BDRF(N, BDRF, Nphi_BDRF=192):
         Number of upper hemisphere quadrature nodes, with which the BDRF is integrated over the incident directions.
         Equal to ``NQuad // 2``.
     BDRF : list or function
-        The BDRF as input into ``pydisort``; only the zeroth Fourier mode matters.
-        If that mode is a scalar, the output is one minus it.
+        The BDRF as input into ``jaxdisort``; only the zeroth Fourier mode matters.
+        If that mode is not a function, the output is one minus it.
     Nphi_BDRF : optional, int
-        Same as the input into ``pydisort``; used only if ``BDRF`` is a function.
+        Same as the input into ``jaxdisort``; used only if ``BDRF`` is a function.
 
     Returns
     -------
@@ -412,20 +468,21 @@ def generate_emissivity_from_BDRF(N, BDRF, Nphi_BDRF=192):
         The emissivity of the surface. Multiply the blackbody emission of the surface,
         ``B_Planck = blackbody_contrib_to_BCs(T_surface, WVNMLO, WVNMHI)``, by it to get the thermal emission
         contribution to the bottom boundary source ``b_pos``.
-        It is a float if the zeroth Fourier mode of the BDRF is a scalar, e.g. ``b_pos = emissivity * B_Planck``;
+        It is a float if the zeroth Fourier mode of the BDRF is not a function, e.g. ``b_pos = emissivity * B_Planck``;
         else it is a function of the cosines ``mu`` (array) of the emitted directions which returns
         an array of the same shape, e.g. ``b_pos = lambda mu, phi: emissivity(mu) * B``.
     """
     if not callable(BDRF) and len(BDRF) == 0:
         return 1
-    elif not callable(BDRF) and np.isscalar(BDRF[0]):
+    elif not callable(BDRF) and not callable(BDRF[0]):
         return 1 - BDRF[0]
     else:
         mu_arr_pos, W = Gauss_Legendre_quad(N)
 
         def emissivity(mu):
-            zeroth_mode = compute_BDRF_Fourier_modes(BDRF, np.ravel(mu), mu_arr_pos, 1, Nphi_BDRF)[0]
-            return np.reshape(1 - 2 * zeroth_mode * mu_arr_pos[None, :] @ W, np.shape(mu))
+            mu_flat = np.ravel(mu) if _is_concrete(mu) else jnp.ravel(mu)
+            zeroth_mode = compute_BDRF_Fourier_modes(BDRF, mu_flat, mu_arr_pos, 1, Nphi_BDRF)[0]
+            return jnp.reshape(1 - 2 * zeroth_mode * mu_arr_pos[None, :] @ W, np.shape(mu))
 
         return emissivity
 
@@ -472,10 +529,11 @@ def generate_FD_mat(Ntau, a, b):
 
 
 def generate_s_poly_coeffs(tau_arr, TEMPER, WVNMLO, WVNMHI, **kwargs):
-    """Generate DISORT-equivalent ``s_poly_coeffs`` for input into ``pydisort``.
-    This convenience function is provided to help match the inputs for Stamnes' DISORT to those for PythonicDISORT.
+    """Generate DISORT-equivalent ``s_poly_coeffs`` for input into ``jaxdisort``.
+    This convenience function is provided to help match the inputs for Stamnes' DISORT to those for JAXDISORT.
     Note that the coefficients will be multiplied by emissivity factors equal to ``1 - omega_arr`` inside
-    `pydisort`, i.e. Kirchhoff's law of thermal radiation is enforced, just like in Stamnes' DISORT.
+    `jaxdisort`, i.e. Kirchhoff's law of thermal radiation is enforced, just like in Stamnes' DISORT.
+    It integrates with SciPy and is therefore not traceable by JAX.
 
     Parameters
     ----------
@@ -490,7 +548,7 @@ def generate_s_poly_coeffs(tau_arr, TEMPER, WVNMLO, WVNMHI, **kwargs):
         Upper bound of wavenumber interval with units cm^-1. This variable is identically named in Stamnes' DISORT.
     **kwargs
         Keyword arguments to pass to ``scipy.integrate.quad_vec``.
-        
+
     Returns
     -------
     s_poly_coeffs : 2darray
@@ -507,7 +565,7 @@ def generate_s_poly_coeffs(tau_arr, TEMPER, WVNMLO, WVNMHI, **kwargs):
         )
 
     return linear_spline_coefficients(
-        prepend(tau_arr, tau_arr.size, 0), blackbody_contrib_to_BCs(TEMPER, WVNMLO, WVNMHI, **kwargs), check_inputs=False
+        np.concatenate([[0], tau_arr]), blackbody_contrib_to_BCs(TEMPER, WVNMLO, WVNMHI, **kwargs), check_inputs=False
     )
 
 
@@ -523,11 +581,12 @@ def linear_spline_coefficients(x, y, check_inputs=True):
         Array of `y` data points.
     check_inputs : optional, bool
         Check that there are at least 2 points, as many `x` as `y` points, and that `x` is strictly increasing?
+        Values are checked only where they are not traced.
 
     Returns
     -------
     2darray
-        The coefficients with axes (segment, ascending polynomial order) which is required by ``pydisort``.
+        The coefficients with axes (segment, ascending polynomial order) which is required by ``jaxdisort``.
 
     """
     # Input checks
@@ -536,13 +595,13 @@ def linear_spline_coefficients(x, y, check_inputs=True):
             raise ValueError("At least 2 points are required.")
         if not np.size(x) == np.size(y):
             raise ValueError("The number of x and y points must be equal.")
-        if not np.all(np.diff(x) > 0):
+        if _is_concrete(x) and not np.all(np.diff(np.asarray(x)) > 0):
             raise ValueError("The x values must be sorted in ascending order.")
-    
+
     slopes = (y[1:] - y[:-1]) / (x[1:] - x[:-1])
     intercepts = y[:-1] - slopes * x[:-1]
-    
-    return np.array((intercepts, slopes)).T
+
+    return jnp.stack((intercepts, slopes), axis=1)
 
 
 
@@ -566,22 +625,21 @@ def Planck(T, WVNM):
     """
     T = np.atleast_1d(T)
     not_zeros_ind = T != 0
-    
+
     results = np.zeros(T.size)
     if np.sum(not_zeros_ind) > 0:
         results[~not_zeros_ind] = 0
-        
+
         # Coded in this way to prevent overflow
         expterm = np.exp(-100 * sc.constants.h * sc.constants.c * WVNM / (sc.constants.k * T[not_zeros_ind]))
         results[not_zeros_ind] = (2e8 * sc.constants.h * sc.constants.c**2 * WVNM**3 * expterm) / (1 - expterm)
-        
+
     return np.squeeze(results)[()]
 
 
 
 def prepend(arr, arr_len, value):
-    """Prepend value to array. 
-    Faster than ``np.insert(arr, 0, value)``.
+    """Prepend value to array.
 
     Parameters
     ----------
@@ -594,14 +652,11 @@ def prepend(arr, arr_len, value):
 
     Returns
     -------
-    array
+    Array
         Array of length ``arr_len + 1`` with ``value`` prepended.
 
     """
-    new_arr = np.empty(arr_len + 1)
-    new_arr[1:] = arr
-    new_arr[0] = value
-    return new_arr
+    return jnp.concatenate([jnp.full(1, value, dtype=_DTYPE), jnp.reshape(arr, arr_len)])
 
 
 
@@ -698,19 +753,63 @@ def transform_weights(weights, c, d, a, b):
 
 # -------------------------------------------------- Called in the solver -------------------------------------------------------
 
+def _is_concrete(*xs):
+    """Whether no leaf of ``xs`` is traced, i.e. whether their values are known. Inside ``jax.jit``, ``jax.vmap`` and
+    ``jax.grad`` the inputs are traced: the checks and value-dependent shortcuts of the solver then do not apply."""
+    return not any(isinstance(leaf, jax.core.Tracer) for leaf in jax.tree_util.tree_leaves(xs))
+
+
+
+def _safe_sqrt(x):
+    """Square root which is 0, with derivative 0, where ``x <= 0``: its derivative is finite at 0, where the
+    unguarded one is infinite and makes derivatives which multiply it by 0 NaN."""
+    positive = x > 0
+    return jnp.where(positive, jnp.sqrt(jnp.where(positive, x, 1)), 0)
+
+
+
+def _int_powers(x, K):
+    """The powers 0 to ``K - 1`` of ``x``, stacked along a new leading axis, by repeated multiplication,
+    so that their derivatives are finite where ``x`` is 0."""
+    return jnp.stack([lax.integer_pow(jnp.asarray(x, dtype=_DTYPE), k) for k in range(K)])
+
+
+
+def _legendre_p_all(n, x):
+    """Legendre polynomials of degrees 0 to ``n`` at ``x`` by their three-term recurrence, stacked along a new
+    leading axis; the values of ``scipy.special.legendre_p_all(n, x)[0]``, traceable by JAX."""
+    x = jnp.asarray(x, dtype=_DTYPE)
+    P0 = jnp.ones_like(x)
+    if n == 0:
+        return P0[None]
+
+    def step(carry, ell):
+        P_prev, P = carry  # Degrees ell - 1 and ell
+        P_next = ((2 * ell + 1) * x * P - ell * P_prev) / (ell + 1)
+        return (P, P_next), P_next
+
+    _, P_rest = lax.scan(step, (P0, x), jnp.arange(1, n, dtype=_DTYPE))
+    return jnp.concatenate([P0[None], x[None], P_rest], axis=0)
+
+
+
 def _snap_mu(mu):
-    """Checks that the polar angle cosines ``mu`` (array) of the intensity functions of ``pydisort`` with
+    """Checks that the polar angle cosines ``mu`` (array) of the intensity functions of ``jaxdisort`` with
     ``interpolate_mu=True`` are between -1 and 1 and returns them with those of ``|mu| < 1e-8`` at ``|mu| = 1e-8``,
-    with a warning; ``mu = 0`` goes to the upward hemisphere. Near 0 the ``tau``-derivative also loses accuracy."""
+    with a warning; ``mu = 0`` goes to the upward hemisphere. Near 0 the ``tau``-derivative also loses accuracy.
+    Concrete ``mu`` are checked and returned as a NumPy array; traced ``mu`` are only snapped."""
+    if not _is_concrete(mu):
+        return jnp.where(jnp.abs(mu) < _MU_SNAP, jnp.where(mu >= 0, _MU_SNAP, -_MU_SNAP), mu)
+    mu = np.asarray(mu, dtype=float)
     if not np.all(np.abs(mu) <= 1):
         raise ValueError("mu values must be between -1 and 1.")
-    small = np.abs(mu) < 1e-8
+    small = np.abs(mu) < _MU_SNAP
     if np.any(small):
         warnings.warn(
             "mu values with |mu| < 1e-8 are evaluated at |mu| = 1e-8 (mu = 0 at 1e-8):"
             + " the plane-parallel approximation is invalid near horizontal directions."
         )
-        mu = np.where(small, np.where(mu >= 0, 1e-8, -1e-8), mu)
+        mu = np.where(small, np.where(mu >= 0, _MU_SNAP, -_MU_SNAP), mu)
     return mu
 
 
@@ -726,14 +825,10 @@ def _Fourier_error(um_last, cos_last, u):
     | ``cos_last``   | ``Nphi``               | Cosine of that mode at each azimuthal angle
     | ``u``          | ``Nmu x Ntau x Nphi``  |
     """
-    u_abs = np.abs(u)
-    return np.max(
-        np.divide(
-            np.abs(um_last[:, :, None] * cos_last[None, None, :]),
-            u_abs,
-            out=np.zeros_like(u_abs),
-            where=u_abs > 1e-8 * np.max(u_abs),
-        )
+    u_abs = jnp.abs(u)
+    counted = u_abs > _FOURIER_ERROR_FLOOR * jnp.max(u_abs)
+    return jnp.max(
+        jnp.where(counted, jnp.abs(um_last[:, :, None] * cos_last[None, None, :]) / jnp.where(counted, u_abs, 1), 0)
     )
 
 
@@ -780,20 +875,20 @@ def _mathscr_v_coeffs(Nscoeffs, s_poly_coeffs, G, K, G_inv_mu_inv):
         s0 = s_poly_coeffs[:, 0:1]  # (NLayers, 1)
         s1 = s_poly_coeffs[:, 1:2]  # (NLayers, 1)
         K_inv = 1 / K
-        B = np.stack([G_inv_mu_inv * K_inv * (s0 + s1 * K_inv), G_inv_mu_inv * (s1 * K_inv)], axis=-1)
+        B = jnp.stack([G_inv_mu_inv * K_inv * (s0 + s1 * K_inv), G_inv_mu_inv * (s1 * K_inv)], axis=-1)
         return G @ B
 
     else:  # General case, Nscoeffs >= 3 (also works for Nscoeffs = 1 or 2; the unrolled cases are for speed)
         p = np.arange(Nscoeffs)[:, None]
         q = np.arange(Nscoeffs)[None, :]
         factorials = sc.special.factorial(np.arange(2 * Nscoeffs))
-        source_derivs = np.pad(s_poly_coeffs, ((0, 0), (0, Nscoeffs)))[:, p + q] * (factorials[p + q] / factorials[q])
+        source_derivs = jnp.pad(s_poly_coeffs, ((0, 0), (0, Nscoeffs)))[:, p + q] * (factorials[p + q] / factorials[q])
 
-        K_inv_powers = (1 / K)[:, :, None] ** (np.arange(Nscoeffs) + 1)                 # (NLayers, NQuad, p)
+        K_inv_powers = jnp.moveaxis(_int_powers(1 / K, Nscoeffs + 1)[1:], 0, -1)       # (NLayers, NQuad, p)
         return G @ (G_inv_mu_inv[:, :, None] * (K_inv_powers @ source_derivs))
-    
-    
-    
+
+
+
 def _poly_tau_derivative(Ncoeffs, coeffs, tau, order):
     """The ``order``-th derivative (an antiderivative if ``order`` is -1) of polynomials in tau, each evaluated
     at its own value of tau. The exponentials in tau of the solution are instead differentiated by
@@ -812,11 +907,11 @@ def _poly_tau_derivative(Ncoeffs, coeffs, tau, order):
     p = np.arange(Ncoeffs)  # Unrolling the Ncoeffs=1 and 2 cases will result in verboseness for minimal speed gain
     # The derivative of tau^p is p! / (p - order)! * tau^(p - order), which is zero if order > p
     monomials = (
-        sc.special.gamma(p + 1) * sc.special.rgamma(p + 1 - order) * tau[:, None] ** np.maximum(p - order, 0)
-    )
-    return (coeffs @ monomials[:, :, None])[:, :, 0]    
-    
-    
+        sc.special.gamma(p + 1) * sc.special.rgamma(p + 1 - order)
+    ) * _int_powers(tau, Ncoeffs + 1)[np.maximum(p - order, 0)].T
+    return (coeffs @ monomials[:, :, None])[:, :, 0]
+
+
 # ------------------------------------------ Called in tests and test notebooks -------------------------------------------------
 
 def _add_random_test_points(umu, phi, utau, tau_BoA, case):
@@ -838,7 +933,7 @@ def _add_random_test_points(umu, phi, utau, tau_BoA, case):
 
 
 def _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu):
-    """Pointwise comparisons of PythonicDISORT against Stamnes' DISORT, whose results are in the dictionary
+    """Pointwise comparisons of JAXDISORT against Stamnes' DISORT, whose results are in the dictionary
     ``results`` (keys ``utau``, ``phi``, ``umu``, ``flup``, ``rfldn``, ``rfldir``, ``dfdt``, ``uu_nodes`` and ``uu``).
     Used in our PyTests and ``*_test`` Jupyter Notebooks. Pass ``None`` for ``flux_up`` and ``flux_down``,
     ``u`` or ``u_at_mu`` (``interpolate_mu=True``) to skip the fluxes and their tau-derivative, the intensities
@@ -852,7 +947,7 @@ def _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu):
     Stamnes' DISORT for that output. Returns the dictionaries ``errors`` and ``tols`` of the absolute differences
     and the tolerances, each output flattened over the compared points; the test passes if no error exceeds its tolerance.
     """
-    groups = []  # Each with its S and {output: (relative tolerance, PythonicDISORT, Stamnes' DISORT)}
+    groups = []  # Each with its S and {output: (relative tolerance, JAXDISORT, Stamnes' DISORT)}
     utau = results["utau"]
     if flux_up is not None:
         fluxes = (results["flup"], results["rfldn"], results["rfldir"])
@@ -881,7 +976,7 @@ def _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu):
     for S, group in groups:
         threshold = min(1e-3, 1e-4 * S)
         for name, (rtol, ours, theirs) in group.items():
-            diff = np.abs(ours - theirs)
+            diff = np.abs(np.asarray(ours) - theirs)
             excluded = np.isnan(theirs)
             errors[name] = diff[~excluded]
             tols[name] = np.maximum(rtol * np.abs(theirs), threshold)[~excluded]
@@ -902,8 +997,11 @@ def _compare_antiderivative(func, tau_arr):
     """
     tau_arr = np.atleast_1d(tau_arr)
     tops = np.concatenate([[0], np.nextafter(tau_arr[:-1], np.inf)])  # Just inside each layer
-    integrals = np.array([func(bottom, -1) - func(top, -1) for top, bottom in zip(tops, tau_arr)])
-    refs = np.array([sc.integrate.quad_vec(func, top, bottom, epsabs=0, epsrel=1e-12)[0] for top, bottom in zip(tops, tau_arr)])
+    integrals = np.array([np.asarray(func(bottom, -1) - func(top, -1)) for top, bottom in zip(tops, tau_arr)])
+    refs = np.array([
+        sc.integrate.quad_vec(lambda tau: np.asarray(func(tau)), top, bottom, epsabs=0, epsrel=1e-12)[0]
+        for top, bottom in zip(tops, tau_arr)
+    ])
     return np.max(np.abs(integrals - refs)), 1e-10 * np.max(np.abs(refs))
 
 
@@ -916,23 +1014,23 @@ def _compare_derivative(func, tau, h=1e-4):
     the test passes if the difference does not exceed the tolerance.
     """
     offsets, FD_mat = generate_FD_mat(5, -2 * h, 2 * h)
-    finite_difference = sum(FD_mat[2, k] * func(tau + offsets[k]) for k in range(5))
-    derivative = func(tau, 1)
+    finite_difference = sum(FD_mat[2, k] * np.asarray(func(tau + offsets[k])) for k in range(5))
+    derivative = np.asarray(func(tau, 1))
     return np.max(np.abs(derivative - finite_difference)), 1e-9 * np.max(np.abs(derivative))
 
 
 
 def _plot_intensity_against_mu(u_at_mu, tau, phi, umu, uu, title, mu0=None):
     """The intensity at the optical depth ``tau`` against the polar angle, at each azimuthal angle of ``phi``,
-    from the intensity function ``u_at_mu`` of ``pydisort`` with ``interpolate_mu=True``, and that of
-    Stamnes' DISORT ``uu`` (axes: ``umu``, ``phi``) at the polar angles ``umu``, optionally marking 
+    from the intensity function ``u_at_mu`` of ``jaxdisort`` with ``interpolate_mu=True``, and that of
+    Stamnes' DISORT ``uu`` (axes: ``umu``, ``phi``) at the polar angles ``umu``, optionally marking
     the direct beam at ``-mu0``.
     Used in our ``*_test`` Jupyter Notebooks.
     """
     import matplotlib.pyplot as plt  # matplotlib is a dependency of the notebooks only
 
     mu_plot = np.concatenate([-np.linspace(1, 0.01, 100), np.linspace(0.01, 1, 100)])
-    values = u_at_mu(mu_plot, tau, phi)
+    values = np.asarray(u_at_mu(mu_plot, tau, phi))
     fig, ax = plt.subplots(figsize=(9, 5))
     for j in range(phi.size):
         color = f"C{j + (j >= 3)}"  # Skips the red C3 of the direct beam
@@ -951,7 +1049,7 @@ def _plot_intensity_against_mu(u_at_mu, tau, phi, umu, uu, title, mu0=None):
 
 def _plot_TOA_upward_intensity(u_at_mu, mu0, phi0, title):
     """Polar plot of the upward intensity at the top of the atmosphere, from the intensity function ``u_at_mu``
-    of ``pydisort`` with ``interpolate_mu=True``, marking ``(phi0, mu0)`` if ``mu0 > 0``.
+    of ``jaxdisort`` with ``interpolate_mu=True``, marking ``(phi0, mu0)`` if ``mu0 > 0``.
     Used in our ``*_test`` Jupyter Notebooks.
     """
     import matplotlib.pyplot as plt  # matplotlib is a dependency of the notebooks only
@@ -960,7 +1058,7 @@ def _plot_TOA_upward_intensity(u_at_mu, mu0, phi0, title):
     phi_plot = np.linspace(0, 2 * pi, 73)
     PHI, MU = np.meshgrid(phi_plot, mu_plot)
     fig, ax = plt.subplots(figsize=(9, 6), subplot_kw={"projection": "polar"})
-    _cf = ax.contourf(PHI, MU, u_at_mu(mu_plot, 0, phi_plot), levels=20)
+    _cf = ax.contourf(PHI, MU, np.asarray(u_at_mu(mu_plot, 0, phi_plot)), levels=20)
     if mu0 > 0:
         ax.plot(phi0, mu0, "o", color="red", label=r"$(\phi_0, \mu_0)$")
         ax.legend(loc="upper right", bbox_to_anchor=(1.35, 1.1))

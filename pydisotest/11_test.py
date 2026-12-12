@@ -1,5 +1,5 @@
 import numpy as np
-import PythonicDISORT
+import JAXDISORT
 from math import pi
 
 # ======================================================================================================
@@ -42,7 +42,7 @@ def test_11a():
     tau_test_arr = np.sort(rng.uniform(0, tau_arr[-1], 100))
     
     # Call pydisort function
-    flux_up_1layer, flux_down_1layer, u0, u_1layer = PythonicDISORT.pydisort(
+    flux_up_1layer, flux_down_1layer, u0, u_1layer = JAXDISORT.jaxdisort(
         tau_arr[-1], omega_arr[0],
         Leg_coeffs_all[0, :],
         mu0, I0, phi0,
@@ -55,7 +55,7 @@ def test_11a():
         NT_cor=True,
     )[1:]
 
-    flux_up_16layers, flux_down_16layers, u0, u_16layers = PythonicDISORT.pydisort(
+    flux_up_16layers, flux_down_16layers, u0, u_16layers = JAXDISORT.jaxdisort(
         tau_arr, omega_arr,
         Leg_coeffs_all,
         mu0, I0, phi0,

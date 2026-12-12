@@ -1,6 +1,6 @@
 import numpy as np
-import PythonicDISORT
-from PythonicDISORT.subroutines import _compare, blackbody_contrib_to_BCs, generate_s_poly_coeffs
+import JAXDISORT
+from JAXDISORT.subroutines import _compare, blackbody_contrib_to_BCs, generate_s_poly_coeffs
 from math import pi
 import pytest
 
@@ -46,8 +46,8 @@ cases = {  # The inputs of pydisort; f_arr gives the delta-M scaling of Stamnes'
 @pytest.mark.parametrize("case", cases)
 def test_9(case):
     print()
-    mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(**cases[case])
-    u_at_mu = PythonicDISORT.pydisort(**cases[case], interpolate_mu=True)[-1]
+    mu_arr, flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(**cases[case])
+    u_at_mu = JAXDISORT.jaxdisort(**cases[case], interpolate_mu=True)[-1]
     results = dict(np.load("Stamnes_results/" + case + "_test.npz"))
     errors, tols = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
     assert all(np.all(errors[name] <= tols[name]) for name in errors)
@@ -63,8 +63,8 @@ def test_9corrections():
     results = dict(np.load("Stamnes_results/9corrections_test.npz"))
     all_errors = []
     for kwargs in ({}, dict(f_arr=Leg_coeffs_all[:, NQuad], NT_cor=True)):
-        mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(**inputs, **kwargs)
-        u_at_mu = PythonicDISORT.pydisort(**inputs, **kwargs, interpolate_mu=True)[-1]
+        mu_arr, flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(**inputs, **kwargs)
+        u_at_mu = JAXDISORT.jaxdisort(**inputs, **kwargs, interpolate_mu=True)[-1]
         all_errors.append(_compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)[0])
     errors, errors_NT = all_errors
     assert all(np.max(errors_NT[name]) < np.max(errors[name]) for name in errors if name != "direct flux")

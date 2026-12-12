@@ -1,6 +1,6 @@
 import numpy as np
-import PythonicDISORT
-from PythonicDISORT.subroutines import _compare
+import JAXDISORT
+from JAXDISORT.subroutines import _compare
 from math import pi
 import pytest
 
@@ -61,10 +61,10 @@ phi0 = pi
 def test_5(case):
     print()
     omega_arr = cases[case]
-    mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
+    mu_arr, flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(
         tau_arr, omega_arr, Leg_coeffs_all, mu0, I0, phi0, NQuad, f_arr=Leg_coeffs_all[NQuad], NT_cor=True,
     )
-    u_at_mu = PythonicDISORT.pydisort(
+    u_at_mu = JAXDISORT.jaxdisort(
         tau_arr, omega_arr, Leg_coeffs_all, mu0, I0, phi0, NQuad, f_arr=Leg_coeffs_all[NQuad], NT_cor=True, interpolate_mu=True,
     )[-1]
     results = dict(np.load("Stamnes_results/" + case + "_test.npz"))

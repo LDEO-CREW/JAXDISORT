@@ -1,7 +1,7 @@
 import numpy as np
 from scipy.integrate import quad, quad_vec
-import PythonicDISORT
-from PythonicDISORT.subroutines import _compare, _compare_antiderivative, _compare_derivative
+import JAXDISORT
+from JAXDISORT.subroutines import _compare, _compare_antiderivative, _compare_derivative
 from math import pi
 import pytest
 
@@ -52,7 +52,7 @@ Leg_coeffs_all_C[:, 2] = 0.47821149 / 5
 
 def _pydisort_C(**kwargs):
     kwargs.setdefault("radii_arr", radii_arr_C)
-    return PythonicDISORT.pydisort(
+    return JAXDISORT.jaxdisort(
         tau_arr_C, np.full(tau_arr_C.size, 0.99999),
         Leg_coeffs_all_C,
         mu0, I0, 0,
@@ -63,7 +63,7 @@ def _pydisort_C(**kwargs):
 
 def _pydisort(Leg_coeffs_all, **kwargs):
     kwargs.setdefault("radii_arr", radii_arr)
-    return PythonicDISORT.pydisort(
+    return JAXDISORT.jaxdisort(
         tau_arr, omega_arr,
         Leg_coeffs_all,
         mu0, I0, phi0,
@@ -116,7 +116,7 @@ def test_PS_plane_parallel_limits():
             outputs = []
             for radii in (np.array([]), radii_test):
                 outputs.append(
-                    PythonicDISORT.pydisort(
+                    JAXDISORT.jaxdisort(
                         tau_arr, omega_arr,
                         Leg_coeffs_all_B,
                         mu0_test, I0, phi0,

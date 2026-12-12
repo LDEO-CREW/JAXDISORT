@@ -1,6 +1,6 @@
 import numpy as np
-import PythonicDISORT
-from PythonicDISORT.subroutines import _compare_antiderivative
+import JAXDISORT
+from JAXDISORT.subroutines import _compare_antiderivative
 from math import pi
 
 # ======================================================================================================
@@ -48,7 +48,7 @@ def test_Ia():
     phi_arr = np.random.default_rng(0).uniform(0, 2 * pi, 4)  # Seed the RNG
 
     # Call pydisort function
-    flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
+    flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(
         tau_arr, omega_arr,
         Leg_coeffs_all,
         mu0, I0, phi0,
@@ -109,7 +109,7 @@ def test_Ib():
     phi_arr = np.random.default_rng(0).uniform(0, 2 * pi, 4)  # Seed the RNG
 
     # Call pydisort function
-    flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
+    flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(
         tau_arr, omega_arr,
         Leg_coeffs_all,
         mu0, I0, phi0,
@@ -170,7 +170,7 @@ def test_Ic():
     phi_arr = np.random.default_rng(0).uniform(0, 2 * pi, 4)  # Seed the RNG
 
     # Call pydisort function
-    flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
+    flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(
         tau_arr, omega_arr,
         Leg_coeffs_all,
         mu0, I0, phi0,
@@ -232,7 +232,7 @@ def test_Id(): # inhomogeneous 3-layer atmosphere with cubic source
     phi_arr = np.random.default_rng(0).uniform(0, 2 * pi, 4)  # Seed the RNG
 
     # Call pydisort function
-    flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
+    flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(
         tau_arr, omega_arr,
         Leg_coeffs_all,
         mu0, I0, phi0,
@@ -285,7 +285,7 @@ def test_Ie(): # no beam source: only boundary and isotropic sources
     phi_arr = np.random.default_rng(0).uniform(0, 2 * pi, 4)  # Seed the RNG
 
     # Call pydisort function
-    flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
+    flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(
         tau_arr, omega_arr,
         Leg_coeffs_all,
         mu0, I0, phi0,

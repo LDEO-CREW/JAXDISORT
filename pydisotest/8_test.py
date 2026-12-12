@@ -1,6 +1,6 @@
 import numpy as np
-import PythonicDISORT
-from PythonicDISORT.subroutines import _compare, blackbody_contrib_to_BCs, generate_s_poly_coeffs
+import JAXDISORT
+from JAXDISORT.subroutines import _compare, blackbody_contrib_to_BCs, generate_s_poly_coeffs
 from math import pi
 import pytest
 
@@ -26,10 +26,10 @@ b_neg = 1 / pi  # Intensity of top-boundary isotropic illumination
 def test_8(case):
     print()
     tau_arr, omega_arr = cases[case]
-    mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
+    mu_arr, flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(
         tau_arr, omega_arr, Leg_coeffs_all, 0, 0, 0, NQuad, b_neg=b_neg,
     )
-    u_at_mu = PythonicDISORT.pydisort(
+    u_at_mu = JAXDISORT.jaxdisort(
         tau_arr, omega_arr, Leg_coeffs_all, 0, 0, 0, NQuad, b_neg=b_neg, interpolate_mu=True,
     )[-1]
     results = dict(np.load("Stamnes_results/" + case + "_test.npz"))
@@ -45,7 +45,7 @@ def test_8ARTS_A():
     pyth = np.empty((nv, 20, 8))
 
     for i in range(nv):
-        mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
+        mu_arr, flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(
             tau_arr=tau[i],
             omega_arr=tau[i] * 0,
             NQuad=8,
@@ -91,8 +91,8 @@ def test_8ARTS_B(ifreq):
         b_pos=blackbody_contrib_to_BCs(np.mean(TEMPER), WVNMLO, WVNMHI),
         b_neg=blackbody_contrib_to_BCs(np.median(TEMPER), WVNMLO, WVNMHI),
     )
-    mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(**inputs)
-    u_at_mu = PythonicDISORT.pydisort(**inputs, interpolate_mu=True)[-1]
+    mu_arr, flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(**inputs)
+    u_at_mu = JAXDISORT.jaxdisort(**inputs, interpolate_mu=True)[-1]
     results = dict(np.load("Stamnes_results/8ARTS_B" + str(ifreq) + "_test.npz"))
     errors, tols = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
     assert all(np.all(errors[name] <= tols[name]) for name in errors)

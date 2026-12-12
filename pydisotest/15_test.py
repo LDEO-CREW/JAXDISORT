@@ -1,7 +1,7 @@
 import numpy as np
 import scipy as sc
-import PythonicDISORT
-from PythonicDISORT.subroutines import _compare
+import JAXDISORT
+from JAXDISORT.subroutines import _compare
 from math import pi
 import pytest
 
@@ -176,8 +176,8 @@ def test_15(case):
     # Stamnes' DISORT always delta-M scales with the moment of degree NSTR and applies the NT corrections
     args = (tau_arr, omega_arr, Leg_coeffs_all, mu0, I0, phi0, NQuad)
     kwargs = dict(f_arr=Leg_coeffs_all[:, NQuad], NT_cor=True, BDRF=cases[case])
-    mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(*args, **kwargs)
-    u_at_mu = PythonicDISORT.pydisort(*args, **kwargs, interpolate_mu=True)[-1]
+    mu_arr, flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(*args, **kwargs)
+    u_at_mu = JAXDISORT.jaxdisort(*args, **kwargs, interpolate_mu=True)[-1]
     results = dict(np.load("Stamnes_results/" + case + "_test.npz"))
     errors, tols = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
     assert all(np.all(errors[name] <= tols[name]) for name in errors)

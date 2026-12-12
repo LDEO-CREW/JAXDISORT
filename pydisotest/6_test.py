@@ -1,6 +1,6 @@
 import numpy as np
-import PythonicDISORT
-from PythonicDISORT.subroutines import (
+import JAXDISORT
+from JAXDISORT.subroutines import (
     _compare, blackbody_contrib_to_BCs, generate_emissivity_from_BDRF, generate_s_poly_coeffs,
 )
 from math import pi
@@ -75,15 +75,15 @@ def test_6(case):
     tau_arr, kwargs = cases[case]
     results = dict(np.load("Stamnes_results/" + case + "_test.npz"))
     if case in ("6b", "6c", "6d"):
-        mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
+        mu_arr, flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(
             tau_arr, 0, Leg_coeffs_all, mu0, I0, phi0, NQuad, **kwargs,
         )
-        u_at_mu = PythonicDISORT.pydisort(
+        u_at_mu = JAXDISORT.jaxdisort(
             tau_arr, 0, Leg_coeffs_all, mu0, I0, phi0, NQuad, **kwargs, interpolate_mu=True,
         )[-1]
         errors, tols = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
     else:  # Against DISOTESTAUX.f
-        mu_arr, flux_up, flux_down, u0, u_at_mu = PythonicDISORT.pydisort(
+        mu_arr, flux_up, flux_down, u0, u_at_mu = JAXDISORT.jaxdisort(
             tau_arr, 0, Leg_coeffs_all, mu0, I0, phi0, NQuad, **kwargs, interpolate_mu=True,
         )
         errors, tols = _compare(results, mu_arr, flux_up, flux_down, None, u_at_mu)

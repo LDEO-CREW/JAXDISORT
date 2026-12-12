@@ -1,6 +1,6 @@
 import numpy as np
-import PythonicDISORT
-from PythonicDISORT.subroutines import _compare_derivative, generate_diff_act_flux_funcs
+import JAXDISORT
+from JAXDISORT.subroutines import _compare_derivative, generate_diff_act_flux_funcs
 from math import pi
 import pytest
 
@@ -50,7 +50,7 @@ def test_Da():
     print()
 
     for s_poly_coeffs_test in (np.array([[]]), s_poly_coeffs[:, :1], s_poly_coeffs[:, :2], s_poly_coeffs):
-        outputs = PythonicDISORT.pydisort(
+        outputs = JAXDISORT.jaxdisort(
             tau_arr, omega_arr,
             Leg_coeffs_all,
             mu0, I0, phi0,
@@ -71,7 +71,7 @@ def test_Db():
     print("################ Test differentiation without a beam source (boundary + isotropic sources) ################")
     print()
 
-    outputs = PythonicDISORT.pydisort(
+    outputs = JAXDISORT.jaxdisort(
         tau_arr, omega_arr,
         Leg_coeffs_all[:, :NQuad],
         0, 0, 0,
@@ -95,7 +95,7 @@ def test_Dc():
     tau = np.concatenate([[0], tau_test_arr, tau_arr])
     l = np.searchsorted(tau_arr, tau)
     for f_arr_test in (0, f_arr):
-        _, flux_up, flux_down, u0 = PythonicDISORT.pydisort(
+        _, flux_up, flux_down, u0 = JAXDISORT.jaxdisort(
             tau_arr, omega_arr,
             Leg_coeffs_all,
             mu0, I0, phi0,
@@ -122,7 +122,7 @@ def test_Dd():
     print("######################## Test that the derivative inverts the antiderivative ##############################")
     print()
 
-    mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(
+    mu_arr, flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(
         tau_arr, omega_arr,
         Leg_coeffs_all,
         mu0, I0, phi0,
@@ -150,7 +150,7 @@ def test_Dd():
 
 def test_D_input_checks():
     print()
-    _, flux_up, _, _, u = PythonicDISORT.pydisort(
+    _, flux_up, _, _, u = JAXDISORT.jaxdisort(
         tau_arr, omega_arr,
         Leg_coeffs_all,
         mu0, I0, phi0,
@@ -171,4 +171,4 @@ def test_D_input_checks():
     with pytest.raises(ValueError):
         flux_up(np.nan)
     with pytest.raises(ValueError):
-        PythonicDISORT.pydisort(tau_arr, omega_arr, Leg_coeffs_all, mu0, np.nan, phi0, NQuad)
+        JAXDISORT.jaxdisort(tau_arr, omega_arr, Leg_coeffs_all, mu0, np.nan, phi0, NQuad)

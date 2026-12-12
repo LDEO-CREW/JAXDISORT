@@ -1,6 +1,6 @@
 import numpy as np
-import PythonicDISORT
-from PythonicDISORT.subroutines import (
+import JAXDISORT
+from JAXDISORT.subroutines import (
     _compare,
     _compare_antiderivative,
     _compare_derivative,
@@ -66,7 +66,7 @@ def b_neg_function(mu, phi):
 
 def _pydisort(NQuad=NQuad, tau_arr=tau_arr, I0=1.3, b_pos=0.3, b_neg=b_neg, **kwargs):
     kwargs.setdefault("BDRF", Hapke_BDRF)
-    return PythonicDISORT.pydisort(
+    return JAXDISORT.jaxdisort(
         tau_arr, omega_arr,
         Leg_coeffs_all,
         0.45, I0, 1.0,
@@ -89,7 +89,7 @@ def test_IotS_vs_Stamnes_DISORT():
 
     # One layer, Lambertian surface, direct beam
     Leg_coeffs = 0.75 ** np.arange(32)
-    u = PythonicDISORT.pydisort(
+    u = JAXDISORT.jaxdisort(
         1.0, 0.9, Leg_coeffs, 0.6, pi, 0.4, 16,
         f_arr=Leg_coeffs[16],
         NT_cor=True,
@@ -102,7 +102,7 @@ def test_IotS_vs_Stamnes_DISORT():
     # Three layers, thermal emission, direct beam, Lambertian surface
     tau = np.array([0.5, 1.5, 4.0])
     moments = np.array([g ** np.arange(32) for g in (0.2, 0.7, 0.5)])
-    u = PythonicDISORT.pydisort(
+    u = JAXDISORT.jaxdisort(
         tau, np.array([0.3, 0.8, 0.6]), moments, 0.7, 50.0, 0.0, 16,
         f_arr=moments[:, 16],
         NT_cor=True,
@@ -276,7 +276,7 @@ def test_IotS_Fourier_error():
     for tau_derivative_order in (0, -1, 1):
         vals, Fourier_error = u(mu_eval, tau_eval, phi_eval, tau_derivative_order, True)
         assert np.array_equal(vals, u(mu_eval, tau_eval, phi_eval, tau_derivative_order))
-        assert np.isscalar(Fourier_error) and Fourier_error >= 0
+        assert np.ndim(Fourier_error) == 0 and Fourier_error >= 0
     # Fourier modes >= 1 vanish at mu = +-1
     assert u(np.array([1.0, -1.0]), tau_eval, phi_eval, 0, True)[1] < 1e-12
 

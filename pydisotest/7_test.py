@@ -1,7 +1,7 @@
 import numpy as np
 import scipy as sc
-import PythonicDISORT
-from PythonicDISORT.subroutines import (
+import JAXDISORT
+from JAXDISORT.subroutines import (
     _compare, blackbody_contrib_to_BCs, generate_emissivity_from_BDRF, generate_s_poly_coeffs,
 )
 from math import pi
@@ -72,11 +72,11 @@ def test_7(case):
     print()
     results = dict(np.load("Stamnes_results/" + case + "_test.npz"))
     if case == "7e":  # Against DISOTESTAUX.f
-        mu_arr, flux_up, flux_down, u0, u_at_mu = PythonicDISORT.pydisort(**cases[case], interpolate_mu=True)
+        mu_arr, flux_up, flux_down, u0, u_at_mu = JAXDISORT.jaxdisort(**cases[case], interpolate_mu=True)
         errors, tols = _compare(results, mu_arr, flux_up, flux_down, None, u_at_mu)
     else:
-        mu_arr, flux_up, flux_down, u0, u = PythonicDISORT.pydisort(**cases[case])
-        u_at_mu = PythonicDISORT.pydisort(**cases[case], interpolate_mu=True)[-1]
+        mu_arr, flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(**cases[case])
+        u_at_mu = JAXDISORT.jaxdisort(**cases[case], interpolate_mu=True)[-1]
         errors, tols = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
     # 7b alone allows ten times the usual tolerance for the fluxes, see `7_test.ipynb`
     flux_tol_factor = 10 if case == "7b" else 1

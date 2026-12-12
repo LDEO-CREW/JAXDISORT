@@ -1,7 +1,11 @@
-from PythonicDISORT import subroutines
+from JAXDISORT import subroutines
+from JAXDISORT.subroutines import _is_concrete, _legendre_p_all, exprel, _IMS_TAYLOR_RADIUS
 
 import numpy as np
-import scipy as sc
+import jax
+import jax.numpy as jnp
+from jax import lax
+from functools import partial
 
 
 def _NT_corrections(
@@ -35,10 +39,12 @@ def _NT_corrections(
     Returns the intensity function `u`, which is otherwise `u_star`.
     The corrections are evaluated at the quadrature nodes or, if `interpolate_mu`, at the `mu` values
     which are passed to `u`.
-    This function is wrapped by the `pydisort` function.
-    It should be called through `pydisort` and never directly.
-    It has many seemingly redundant arguments to maximize precomputation in `pydisort`.
+    This function is wrapped by the `jaxdisort` function.
+    It should be called through `jaxdisort` and never directly.
+    It has many seemingly redundant arguments to maximize precomputation in `jaxdisort`.
     See the Jupyter Notebook, especially section 3.7, for documentation, explanation and derivation.
+    Where `f_arr` or `omega_arr` are traced, whether the corrections apply (some `f_arr > 0` and some `omega_arr > 0`)
+    is a mask on them instead of a branch.
 
     Arguments of _NT_corrections
     |            Variable            |       Type / Shape       |
@@ -84,15 +90,20 @@ def _NT_corrections(
     """
     # NT corrections require a beam source, delta-M scaling (`f_arr > 0`), scattering
     # (`omega_arr > 0`) and a truncated phase function (`NLeg < NLeg_all`)
-    if not (NT_cor and there_is_beam_source and np.any(f_arr > 0) and NLeg < NLeg_all and np.any(omega_arr > 0)):
+    if not (NT_cor and there_is_beam_source and NLeg < NLeg_all):
         return u_star
+    if _is_concrete(f_arr, omega_arr):
+        if not (np.any(np.asarray(f_arr) > 0) and np.any(np.asarray(omega_arr) > 0)):
+            return u_star
+        applicable = True
+    else:
+        applicable = jnp.any(f_arr > 0) & jnp.any(omega_arr > 0)
 
     ############################################################ Setup ############################################################
     # Quantities used by the NT corrections which are independent of the evaluation points
 
     # The phase function Legendre coefficients which the delta-M method removes: f below `NLeg`, beyond it all of them
-    Leg_coeffs_residue = Leg_coeffs_all.copy()
-    Leg_coeffs_residue[:, :NLeg] = f_arr[:, None]
+    Leg_coeffs_residue = jnp.asarray(Leg_coeffs_all).at[:, :NLeg].set(jnp.broadcast_to(f_arr[:, None], (NLayers, NLeg)))
 
     # TMS corrections: weighted Legendre coefficients of `mathscr_B` for each layer, without its factor that depends on `mu`
     # --------------------------------------------------------------------------------------------------------------------------
@@ -105,16 +116,16 @@ def _NT_corrections(
     # --------------------------------------------------------------------------------------------------------------------------
     if IMS_cor:
         weights = omega_arr * thickness_arr
-        cumsum_fw = np.cumsum(f_arr * weights)                             # (NLayers,)
+        cumsum_fw = jnp.cumsum(f_arr * weights)                            # (NLayers,)
         # The product of the averages of omega and f, in which the sum of `weights` cancels
         omega_f_avg = cumsum_fw / tau_arr                                  # (NLayers,)
         # Guarded division: where `cumsum_fw` is zero so is `IMS_scalar`, hence also `IMS_Leg_coeffs`
         Leg_coeffs_residue_avg = (
-            np.cumsum(Leg_coeffs_residue * weights[:, None], axis=0)
-            / np.where(cumsum_fw == 0, 1, cumsum_fw)[:, None]
+            jnp.cumsum(Leg_coeffs_residue * weights[:, None], axis=0)
+            / jnp.where(cumsum_fw == 0, 1, cumsum_fw)[:, None]
         )                                                                # (NLayers, NLeg_all)
-        omega_f_avg = np.concatenate([omega_f_avg[:1], omega_f_avg])
-        Leg_coeffs_residue_avg = np.concatenate(
+        omega_f_avg = jnp.concatenate([omega_f_avg[:1], omega_f_avg])
+        Leg_coeffs_residue_avg = jnp.concatenate(
             [Leg_coeffs_residue_avg[:1], Leg_coeffs_residue_avg], axis=0
         )
 
@@ -124,78 +135,29 @@ def _NT_corrections(
         IMS_Leg_coeffs = (IMS_scalar[:, None] * (2 * np.arange(NLeg_all) + 1)[None, :]) * (
             2 * Leg_coeffs_residue_avg - Leg_coeffs_residue_avg**2
         )                                                                # (NLayers + 1, NLeg_all)
+    else:
+        scaled_mu0 = IMS_Leg_coeffs = None
     # --------------------------------------------------------------------------------------------------------------------------
 
     ###############################################################################################################################
     ##################################################### Apply NT Corrections ####################################################
+    static = dict(
+        TMS_Leg_coeffs=TMS_Leg_coeffs, IMS_Leg_coeffs=IMS_Leg_coeffs, scaled_mu0=scaled_mu0,
+        tau_arr_with_0=tau_arr_with_0, scale_tau=scale_tau, scaled_tau_arr_with_0=scaled_tau_arr_with_0,
+        scaled_thickness_arr=scaled_thickness_arr, scaled_mu0_arr=scaled_mu0_arr,
+        scaled_slant_tau_arr_with_0=scaled_slant_tau_arr_with_0, beam_arr_with_0=beam_arr_with_0, mu0=mu0, phi0=phi0,
+    )
 
-    def _NT_corrections_at(mu_pos, abs_mu_neg, tau, phi, tau_derivative_order, TMS_statics_pos, TMS_statics_neg):
+    def _NT_corrections_at(mu_pos, abs_mu_neg, tau, phi, tau_derivative_order):
         """NT (TMS + IMS) corrections, or their `tau`-derivative of order `tau_derivative_order`, at the upward
-        `mu_pos` and the downward `-abs_mu_neg`, in that order.
-        Returns an (Npos + Nneg, Ntau, Nphi) array. The statics of the TMS correction of the two hemispheres
-        (`_TMS_upward_statics` and `_TMS_downward_statics`) are precomputed at the quadrature nodes and are
-        otherwise `None`, in which case `_TMS_correction` computes them.
-        """
+        `mu_pos` and the downward `-abs_mu_neg`, in that order, times whether the corrections apply.
+        Returns an (Npos + Nneg, Ntau, Nphi) array."""
         l, scaled_tau = process_tau(tau, tau_derivative_order)
-        Nmu_pos = mu_pos.size
-        Nmu = Nmu_pos + abs_mu_neg.size
-        Nphi = phi.size
-
-        # Transmittance of the direct beam in the delta-scaled atmosphere (refer to section 4.2 for its
-        # pseudo-spherical form); (Ntau,)
-        beam = np.exp(
-            -(scaled_slant_tau_arr_with_0[l] + (scaled_tau - scaled_tau_arr_with_0[l]) / scaled_mu0_arr[l])
+        corrections = _NT_corrections_kernel(
+            static, jnp.asarray(mu_pos), jnp.asarray(abs_mu_neg), jnp.asarray(tau), l, scaled_tau, phi,
+            tau_derivative_order=tau_derivative_order, IMS_cor=IMS_cor, NLayers=NLayers, NLeg_all=NLeg_all,
         )
-
-        # The scattering angle cosines are shared by the TMS and IMS corrections, and so are the Legendre
-        # polynomials at them. The IMS correction applies only to downward directions and only requires the
-        # series of the boundaries of the layers which contain the `tau` values.
-        nu = np.reshape(
-            subroutines.calculate_nu(np.concatenate([mu_pos, -abs_mu_neg]), phi, -mu0, phi0),
-            Nmu * Nphi,
-        )
-        P = sc.special.legendre_p_all(NLeg_all - 1, nu)[0]                    # (NLeg_all, Nmu * Nphi)
-
-        # TMS correction for the intensity (see section 3.7.1)
-        mathscr_B_series = np.moveaxis(np.reshape(TMS_Leg_coeffs @ P, (NLayers, Nmu, Nphi)), 0, 1)
-        NT_corrections = _TMS_correction(
-            mu_pos, abs_mu_neg,
-            mathscr_B_series,
-            l, scaled_tau,
-            scaled_mu0_arr, beam,
-            scaled_thickness_arr,
-            scaled_tau_arr_with_0,
-            scaled_slant_tau_arr_with_0, beam_arr_with_0,
-            NLayers, is_atmos_multilayered,
-            TMS_statics_pos, TMS_statics_neg,
-        )
-        if tau_derivative_order != 0:
-            # The TMS correction solves the transfer equation along each `mu` with the source function `mathscr_B`
-            # (without its factor that depends on `mu`) times the transmittance of the beam, i.e.
-            # mu d(correction)/dt = correction - source function, t being the delta-scaled tau. Hence
-            # the integral of the correction is mu * correction plus the integral of the source function
-            mu = np.concatenate([mu_pos, -abs_mu_neg])[:, None, None]
-            source = mathscr_B_series[:, l, :] * beam[None, :, None]
-            if tau_derivative_order == 1:
-                NT_corrections = (NT_corrections - source) * (scale_tau[l][None, :, None] / mu)
-            else:
-                NT_corrections = (
-                    mu * NT_corrections - scaled_mu0_arr[l][None, :, None] * source
-                ) / scale_tau[l][None, :, None]
-
-        # IMS correction for the intensity (see section 3.7.2); it applies only to downward directions
-        if IMS_cor and Nmu_pos < Nmu:
-            boundaries = np.unique(np.concatenate([l, l + 1])) if is_atmos_multilayered else np.array([1])
-            IMS_series = IMS_Leg_coeffs[boundaries] @ P[:, Nmu_pos * Nphi :]
-            NT_corrections[Nmu_pos:, :, :] -= _IMS_correction(
-                abs_mu_neg,
-                np.reshape(IMS_series, (boundaries.size, Nmu - Nmu_pos, Nphi)), boundaries,
-                tau, l,
-                tau_derivative_order,
-                scaled_mu0, tau_arr_with_0,
-            )
-
-        return NT_corrections
+        return corrections if applicable is True else jnp.where(applicable, corrections, 0)
 
     ###############################################################################################################################
 
@@ -203,28 +165,30 @@ def _NT_corrections(
 
         def u_corrected(mu, tau, phi, tau_derivative_order=0, return_Fourier_error=False):
         # The corrected intensity: `u_star` plus the TMS and IMS corrections evaluated at the same `mu` values
-        
-            # Snapped before `u_star` is called, so the warning is issued once
-            mu = subroutines._snap_mu(np.atleast_1d(mu))
-            tau = np.atleast_1d(tau)
-            phi = np.atleast_1d(phi)
 
-            mask_pos = mu > 0
-            Nmu_pos = np.count_nonzero(mask_pos)
-            if Nmu_pos == mu.size:
-                NT_corrections = _NT_corrections_at(mu, mu[:0], tau, phi, tau_derivative_order, None, None)
-            elif Nmu_pos == 0:
-                NT_corrections = _NT_corrections_at(mu[:0], -mu, tau, phi, tau_derivative_order, None, None)
+            # Snapped before `u_star` is called, so the warning is issued once
+            mu = subroutines._snap_mu(_atleast_1d(mu))
+            tau = _atleast_1d(tau)
+            phi = jnp.atleast_1d(phi)
+
+            if _is_concrete(mu):
+                mask_pos = mu > 0
+                Nmu_pos = np.count_nonzero(mask_pos)
+                if Nmu_pos == mu.size:
+                    NT_corrections = _NT_corrections_at(mu, mu[:0], tau, phi, tau_derivative_order)
+                elif Nmu_pos == 0:
+                    NT_corrections = _NT_corrections_at(mu[:0], -mu, tau, phi, tau_derivative_order)
+                else:
+                    mask_neg = ~mask_pos
+                    unordered = _NT_corrections_at(mu[mask_pos], -mu[mask_neg], tau, phi, tau_derivative_order)
+                    # Return to the original `mu` ordering
+                    order = np.argsort(np.concatenate([np.flatnonzero(mask_pos), np.flatnonzero(mask_neg)]))
+                    NT_corrections = unordered[order]
             else:
-                mask_neg = ~mask_pos
-                unordered = _NT_corrections_at(
-                    mu[mask_pos], -mu[mask_neg], tau, phi, tau_derivative_order, None, None
-                )
-                # Return to the original `mu` ordering
-                NT_corrections = np.empty(np.shape(unordered))
-                NT_corrections[mask_pos] = unordered[:Nmu_pos]
-                NT_corrections[mask_neg] = unordered[Nmu_pos:]
-            NT_corrections = np.squeeze(NT_corrections)[()]
+                # Both hemispheres at every |mu|, each `mu` taking that of its sign
+                both = _NT_corrections_at(jnp.abs(mu), jnp.abs(mu), tau, phi, tau_derivative_order)
+                NT_corrections = jnp.where((mu > 0)[:, None, None], both[: mu.size], both[mu.size :])
+            NT_corrections = jnp.squeeze(NT_corrections)[()]
 
             # The corrected intensity
             if return_Fourier_error:
@@ -232,29 +196,16 @@ def _NT_corrections(
                 return u_star_val + NT_corrections, Fourier_error
             else:
                 return u_star(mu, tau, phi, tau_derivative_order) + NT_corrections
-        
-    else:
 
-        # The contributions from other layers to the TMS correction are partly precomputed at the quadrature nodes
-        if is_atmos_multilayered:
-            TMS_statics_quad_pos = _TMS_upward_statics(M_inv, scaled_thickness_arr, scaled_mu0_arr, beam_arr_with_0)
-            TMS_statics_quad_neg = _TMS_downward_statics(M_inv, scaled_thickness_arr, scaled_mu0_arr, beam_arr_with_0)
-        else:
-            TMS_statics_quad_pos = None
-            TMS_statics_quad_neg = None
+    else:
 
         # --------------------------------------------------------------------------------------------------------------------------
         def u_corrected(tau, phi, tau_derivative_order=0, return_Fourier_error=False):
         # The corrected intensity: `u_star` plus the TMS and IMS corrections evaluated at the quadrature nodes
-        
-            tau = np.atleast_1d(tau)
-            phi = np.atleast_1d(phi)
-            NT_corrections = np.squeeze(
-                _NT_corrections_at(
-                    mu_arr_pos, mu_arr_pos, tau, phi, tau_derivative_order,
-                    TMS_statics_quad_pos, TMS_statics_quad_neg,
-                )
-            )
+
+            tau = _atleast_1d(tau)
+            phi = jnp.atleast_1d(phi)
+            NT_corrections = jnp.squeeze(_NT_corrections_at(mu_arr_pos, mu_arr_pos, tau, phi, tau_derivative_order))
 
             # The corrected intensity
             if return_Fourier_error:
@@ -271,19 +222,89 @@ def _NT_corrections(
     return u_corrected
 
 
+def _atleast_1d(x):
+    """`numpy.atleast_1d` where `x` is not traced (so that it can be checked), else `jax.numpy.atleast_1d`."""
+    return np.atleast_1d(np.asarray(x)) if _is_concrete(x) else jnp.atleast_1d(x)
+
+
+@partial(jax.jit, static_argnames=("tau_derivative_order", "IMS_cor", "NLayers", "NLeg_all"))
+def _NT_corrections_kernel(static, mu_pos, abs_mu_neg, tau, l, scaled_tau, phi, *, tau_derivative_order, IMS_cor, NLayers, NLeg_all):
+    """The computation of `_NT_corrections_at` (in `_NT_corrections`), given its quantities `static` which are
+    independent of the evaluation points."""
+    Nmu_pos = mu_pos.size
+    Nmu = Nmu_pos + abs_mu_neg.size
+    Nphi = phi.size
+    scaled_tau_arr_with_0, scaled_mu0_arr = static["scaled_tau_arr_with_0"], static["scaled_mu0_arr"]
+    scaled_slant_tau_arr_with_0, scale_tau = static["scaled_slant_tau_arr_with_0"], static["scale_tau"]
+
+    # Transmittance of the direct beam in the delta-scaled atmosphere (refer to section 4.2 for its
+    # pseudo-spherical form); (Ntau,)
+    beam = jnp.exp(
+        -(scaled_slant_tau_arr_with_0[l] + (scaled_tau - scaled_tau_arr_with_0[l]) / scaled_mu0_arr[l])
+    )
+
+    # The scattering angle cosines are shared by the TMS and IMS corrections, and so are the Legendre
+    # polynomials at them. The IMS correction applies only to downward directions.
+    nu = jnp.reshape(
+        subroutines.calculate_nu(jnp.concatenate([mu_pos, -abs_mu_neg]), phi, -static["mu0"], static["phi0"]),
+        Nmu * Nphi,
+    )
+    P = _legendre_p_all(NLeg_all - 1, nu)                                 # (NLeg_all, Nmu * Nphi)
+
+    # TMS correction for the intensity (see section 3.7.1)
+    mathscr_B_series = jnp.moveaxis(jnp.reshape(static["TMS_Leg_coeffs"] @ P, (NLayers, Nmu, Nphi)), 0, 1)
+    NT_corrections = _TMS_correction(
+        mu_pos, abs_mu_neg,
+        mathscr_B_series,
+        l, scaled_tau,
+        scaled_mu0_arr, beam,
+        static["scaled_thickness_arr"],
+        scaled_tau_arr_with_0,
+        scaled_slant_tau_arr_with_0, static["beam_arr_with_0"],
+        NLayers,
+    )
+    if tau_derivative_order != 0:
+        # The TMS correction solves the transfer equation along each `mu` with the source function `mathscr_B`
+        # (without its factor that depends on `mu`) times the transmittance of the beam, i.e.
+        # mu d(correction)/dt = correction - source function, t being the delta-scaled tau. Hence
+        # the integral of the correction is mu * correction plus the integral of the source function
+        mu = jnp.concatenate([mu_pos, -abs_mu_neg])[:, None, None]
+        source = mathscr_B_series[:, l, :] * beam[None, :, None]
+        if tau_derivative_order == 1:
+            NT_corrections = (NT_corrections - source) * (scale_tau[l][None, :, None] / mu)
+        else:
+            NT_corrections = (
+                mu * NT_corrections - scaled_mu0_arr[l][None, :, None] * source
+            ) / scale_tau[l][None, :, None]
+
+    # IMS correction for the intensity (see section 3.7.2); it applies only to downward directions. The series of every
+    # layer boundary are evaluated, of which each evaluation point uses those of the boundaries of its layer.
+    if IMS_cor and Nmu_pos < Nmu:
+        IMS_series = static["IMS_Leg_coeffs"] @ P[:, Nmu_pos * Nphi :]
+        NT_corrections = NT_corrections.at[Nmu_pos:, :, :].add(-_IMS_correction(
+            abs_mu_neg,
+            jnp.reshape(IMS_series, (NLayers + 1, Nmu - Nmu_pos, Nphi)),
+            tau, l,
+            tau_derivative_order,
+            static["scaled_mu0"], static["tau_arr_with_0"],
+        ))
+
+    return NT_corrections
+
+
 ############################################### NT-correction helper functions ###############################################
 
 def _TMS_upward_statics(M_inv_pos, scaled_thickness_arr, scaled_mu0_arr, beam_arr_with_0):
     """The per-layer factors (`decay`, `coef`), each of shape (Npos, NLayers), of the contributions from the LAYERS
     BELOW to the TMS correction at the upward `mu` values with reciprocals `M_inv_pos` (Npos,), which
     `_TMS_correction` accumulates across layers (refer to section 3.7.1 of the Comprehensive Documentation).
-    They are independent of `tau` and `phi`, so `_NT_corrections` PRECOMPUTES them at the quadrature nodes.
+    They are independent of `tau` and `phi`; inside the jitted kernel those at the quadrature nodes are compiled once.
     """
     # Transmittance of each layer along each `mu` and the square-bracketed difference of exponentials
     # of the contribution of each layer, referenced to its top
     delta = scaled_thickness_arr[None, :] * M_inv_pos[:, None]                      # (Npos, NLayers)
-    decay = np.exp(-delta)
-    coef = -np.expm1(-(delta + (scaled_thickness_arr / scaled_mu0_arr)[None, :])) * beam_arr_with_0[:-1][None, :]
+    decay = jnp.exp(-delta)
+    coef = -jnp.expm1(-(delta + (scaled_thickness_arr / scaled_mu0_arr)[None, :])) * beam_arr_with_0[:-1][None, :]
     return decay, coef
 
 
@@ -291,17 +312,16 @@ def _TMS_downward_statics(M_inv_neg, scaled_thickness_arr, scaled_mu0_arr, beam_
     """The per-layer factors (`decay`, `coef`), each of shape (Nneg, NLayers), of the contributions from the LAYERS
     ABOVE to the TMS correction at the downward `mu` values with absolute reciprocals `M_inv_neg` (Nneg,), which
     `_TMS_correction` accumulates across layers (refer to section 3.7.1 of the Comprehensive Documentation).
-    They are independent of `tau` and `phi`, so `_NT_corrections` PRECOMPUTES them at the quadrature nodes.
+    They are independent of `tau` and `phi`; inside the jitted kernel those at the quadrature nodes are compiled once.
     """
     # Transmittance of each layer along each `mu` and the square-bracketed difference of exponentials of the
     # contribution of each layer, referenced to its bottom, with the beam factor of `mathscr_B` folded in
     # (see `_TMS_correction`): `delta` times phi1(-|w|), which is exact at w = 0, times the larger exponential
     delta = scaled_thickness_arr[None, :] * M_inv_neg[:, None]                      # (Nneg, NLayers)
-    decay = np.exp(-delta)
+    decay = jnp.exp(-delta)
     w = delta - (scaled_thickness_arr / scaled_mu0_arr)[None, :]                    # (Nneg, NLayers)
-    abs_w = np.abs(w)
-    phi1 = sc.special.exprel(-abs_w)    # phi1(-|w|)
-    coef = delta * phi1 * np.where(w >= 0, beam_arr_with_0[1:][None, :], decay * beam_arr_with_0[:-1][None, :])
+    phi1 = exprel(-jnp.abs(w))    # phi1(-|w|)
+    coef = delta * phi1 * jnp.where(w >= 0, beam_arr_with_0[1:][None, :], decay * beam_arr_with_0[:-1][None, :])
     return decay, coef
 
 
@@ -316,15 +336,14 @@ def _TMS_correction(
     scaled_slant_tau_arr_with_0,    # Slant optical depth of the direct beam at each delta-scaled layer boundary
     beam_arr_with_0,                # exp(-scaled_slant_tau_arr_with_0)
     NLayers,                        # Number of layers
-    is_atmos_multilayered,          # Is the atmosphere multilayered?
-    statics_pos,                    # `_TMS_upward_statics` for `mu_pos` if precomputed, else `None`
-    statics_neg,                    # `_TMS_downward_statics` for `abs_mu_neg` if precomputed, else `None`
 ):
     """TMS correction to the intensity at arbitrary `mu` evaluation points.
-    Its `tau`-derivative and antiderivative are obtained from it in `_NT_corrections`.
+    Its `tau`-derivative and antiderivative are obtained from it in `_NT_corrections_kernel`.
     Refer to section 3.7.1 of the Comprehensive Documentation.
-    Returns an ndarray of shape (Npos + Nneg, Ntau, Nphi) with the positive-hemisphere rows first.
-    This function is private and should be called only through the closures that `_NT_corrections` creates.
+    Returns an array of shape (Npos + Nneg, Ntau, Nphi) with the positive-hemisphere rows first.
+    The contributions from the layers below (upward `mu`) or above (downward `mu`) the layer of each `tau` are
+    accumulated over every layer by one `lax.scan` (PythonicDISORT also sums them directly when `tau` lies in at most
+    two layers; the sum is the same).
 
     Arguments of _TMS_correction
     |          Variable            |          Type / Shape           |
@@ -340,23 +359,13 @@ def _TMS_correction(
     | `scaled_tau_arr_with_0`      | `NLayers + 1`                   |
     | `scaled_slant_tau_arr_with_0`| `NLayers + 1`                   |
     | `beam_arr_with_0`            | `NLayers + 1`                   |
-    | `statics_pos`                | 2-tuple of `Npos x NLayers` or `None` |
-    | `statics_neg`                | 2-tuple of `Nneg x NLayers` or `None` |
     """
     Nmu_pos = mu_pos.size
     Nmu_neg = abs_mu_neg.size
-    Nphi = np.shape(mathscr_B_series)[-1]
 
     scaled_tau_arr_l = scaled_tau_arr_with_0[l + 1]
     scaled_tau_arr_lm1 = scaled_tau_arr_with_0[l]
     mu0_l = scaled_mu0_arr[l]                                           # Beam cosine in the layer of each `tau`; (Ntau,)
-    if is_atmos_multilayered:
-        # The layers which contain the `tau` values. If they are few, the contributions from the other layers
-        # are summed directly for each of them, else they are accumulated by a single scan over the layers.
-        l_uniq = np.unique(l)
-        sum_directly = l_uniq.size <= 2
-        l_min = int(l_uniq[0])
-        l_max = int(l_uniq[-1])
 
     solutions = []
 
@@ -368,7 +377,7 @@ def _TMS_correction(
         )[:, :, None] * mathscr_B_series[:Nmu_pos]                      # mathscr_B; (Npos, NLayers, Nphi)
 
         # The square-bracketed differences of exponentials for the layer containing each `tau`
-        TMS_correction_pos = beam[None, :] - np.exp(
+        TMS_correction_pos = beam[None, :] - jnp.exp(
             (scaled_tau - scaled_tau_arr_l)[None, :] / mu_pos[:, None]
             - scaled_slant_tau_arr_with_0[l + 1][None, :]
         )
@@ -376,51 +385,29 @@ def _TMS_correction(
         # Contribution from the layer containing each `tau`
         sol_pos = Bpos[:, l, :] * TMS_correction_pos[:, :, None]        # (Npos, Ntau, Nphi)
 
-        # Contributions from the layers below, if some `tau` has layers below
-        if is_atmos_multilayered and l_min < NLayers - 1:
+        # Contributions from the layers below
+        if NLayers > 1:
             M_inv_pos = 1 / mu_pos
-            if statics_pos is None:
-                decay_pos, coef_pos = _TMS_upward_statics(
-                    M_inv_pos, scaled_thickness_arr, scaled_mu0_arr, beam_arr_with_0
-                )
-            else:
-                decay_pos, coef_pos = statics_pos
+            decay_pos, coef_pos = _TMS_upward_statics(M_inv_pos, scaled_thickness_arr, scaled_mu0_arr, beam_arr_with_0)
 
             # Acc_r is the contribution of the layers below layer r, referenced to the bottom of layer r:
-            # Acc_{r-1} = coef_pos[:, r] * Bpos[:, r, :] + decay_pos[:, r] * Acc_r
-            if sum_directly:
-                # Layer r contributes coef_pos[:, r] * Bpos[:, r, :], attenuated from its top to the bottom of layer k
-                Acc_pos = np.stack(
-                    [
-                        (
-                            (
-                                coef_pos[:, k + 1 :] * np.exp(
-                                    M_inv_pos[:, None]
-                                    * (scaled_tau_arr_with_0[k + 1] - scaled_tau_arr_with_0[k + 1 : -1])[None, :]
-                                )
-                            )[:, None, :]
-                            @ Bpos[:, k + 1 :, :]
-                        )[:, 0, :]
-                        for k in l_uniq
-                    ],
-                    axis=1,
-                )                                                       # (Npos, l_uniq.size, Nphi)
-                Acc_index = np.searchsorted(l_uniq, l)
-            else:
-                Nacc = NLayers - l_min  # Only layers >= l_min are needed; layer r is stored at index r - l_min
-                Acc_pos = np.empty((Nmu_pos, Nacc, Nphi))
-                Acc_pos[:, Nacc - 1, :] = 0.0                               # Acc_{NLayers-1}
-                for r in range(NLayers - 1, l_min, -1):
-                    i_dest = r - 1 - l_min
-                    i_source = r - l_min
-                    Acc_pos[:, i_dest, :] = (
-                        coef_pos[:, r:r+1] * Bpos[:, r, :] + decay_pos[:, r:r+1] * Acc_pos[:, i_source, :]
-                    )
-                Acc_index = l - l_min
+            # Acc_{r-1} = coef_pos[:, r] * Bpos[:, r, :] + decay_pos[:, r] * Acc_r, Acc_{NLayers-1} = 0
+            def accumulate(Acc_r, r_terms):
+                coef_r, decay_r, B_r = r_terms
+                Acc_rm1 = coef_r[:, None] * B_r + decay_r[:, None] * Acc_r
+                return Acc_rm1, Acc_rm1
+
+            _, Acc_pos = lax.scan(
+                accumulate,
+                jnp.zeros((Nmu_pos, mathscr_B_series.shape[-1])),
+                (coef_pos.T[1:], decay_pos.T[1:], jnp.moveaxis(Bpos, 1, 0)[1:]),
+                reverse=True,
+            )                                                           # Acc_0, ..., Acc_{NLayers-2}
+            Acc_pos = jnp.concatenate([Acc_pos, jnp.zeros((1,) + Acc_pos.shape[1:])], axis=0)
 
             # Transmit from the bottom of the layer containing `tau` to `tau`
-            expfac_pos = np.exp(M_inv_pos[:, None] * (scaled_tau - scaled_tau_arr_l)[None, :])  # (Npos, Ntau)
-            sol_pos = sol_pos + Acc_pos[:, Acc_index, :] * expfac_pos[:, :, None]               # (Npos, Ntau, Nphi)
+            expfac_pos = jnp.exp(M_inv_pos[:, None] * (scaled_tau - scaled_tau_arr_l)[None, :])  # (Npos, Ntau)
+            sol_pos = sol_pos + jnp.moveaxis(Acc_pos[l], 0, 1) * expfac_pos[:, :, None]          # (Npos, Ntau, Nphi)
 
         solutions.append(sol_pos)
     # --------------------------------------------------------------------------------------------------------------------------
@@ -437,12 +424,11 @@ def _TMS_correction(
         # times phi1(-|w|), which is exact at w = 0, times the larger exponential
         Delta = scaled_tau - scaled_tau_arr_lm1                             # (Ntau,)
         w = Delta[None, :] * (1 / abs_mu_neg[:, None] - 1 / mu0_l[None, :])  # (Nneg, Ntau)
-        abs_w = np.abs(w)
-        phi1 = sc.special.exprel(-abs_w)    # phi1(-|w|)
-        TMS_correction_neg = (Delta[None, :] / abs_mu_neg[:, None]) * phi1 * np.where(
+        phi1 = exprel(-jnp.abs(w))    # phi1(-|w|)
+        TMS_correction_neg = (Delta[None, :] / abs_mu_neg[:, None]) * phi1 * jnp.where(
             w >= 0,
             beam[None, :],
-            np.exp(
+            jnp.exp(
                 (scaled_tau_arr_lm1 - scaled_tau)[None, :] / abs_mu_neg[:, None]
                 - scaled_slant_tau_arr_with_0[l][None, :]
             ),
@@ -451,49 +437,28 @@ def _TMS_correction(
         # Contribution from the layer containing each `tau`
         sol_neg = Bneg[:, l, :] * TMS_correction_neg[:, :, None]            # (Nneg, Ntau, Nphi)
 
-        # Contributions from the layers above, if some `tau` has layers above
-        if is_atmos_multilayered and l_max > 0:
+        # Contributions from the layers above
+        if NLayers > 1:
             M_inv_neg = 1 / abs_mu_neg
-            if statics_neg is None:
-                decay_neg, coef_neg = _TMS_downward_statics(
-                    M_inv_neg, scaled_thickness_arr, scaled_mu0_arr, beam_arr_with_0
-                )
-            else:
-                decay_neg, coef_neg = statics_neg
+            decay_neg, coef_neg = _TMS_downward_statics(M_inv_neg, scaled_thickness_arr, scaled_mu0_arr, beam_arr_with_0)
 
             # Acc_r is the contribution of the layers above layer r, referenced to the top of layer r:
-            # Acc_{r+1} = coef_neg[:, r] * Bneg[:, r, :] + decay_neg[:, r] * Acc_r
-            if sum_directly:
-                # Layer r contributes coef_neg[:, r] * Bneg[:, r, :], attenuated from its bottom to the top of layer k
-                Acc_neg = np.stack(
-                    [
-                        (
-                            (
-                                coef_neg[:, :k] * np.exp(
-                                    M_inv_neg[:, None]
-                                    * (scaled_tau_arr_with_0[1 : k + 1] - scaled_tau_arr_with_0[k])[None, :]
-                                )
-                            )[:, None, :]
-                            @ Bneg[:, :k, :]
-                        )[:, 0, :]
-                        for k in l_uniq
-                    ],
-                    axis=1,
-                )                                                       # (Nneg, l_uniq.size, Nphi)
-                Acc_index = np.searchsorted(l_uniq, l)
-            else:
-                Nacc = l_max + 1  # Only layers <= l_max are needed
-                Acc_neg = np.empty((Nmu_neg, Nacc, Nphi))
-                Acc_neg[:, 0, :] = 0.0                                      # Acc_0
-                for r in range(0, l_max):
-                    Acc_neg[:, r + 1, :] = (
-                        coef_neg[:, r:r+1] * Bneg[:, r, :] + decay_neg[:, r:r+1] * Acc_neg[:, r, :]
-                    )
-                Acc_index = l
+            # Acc_{r+1} = coef_neg[:, r] * Bneg[:, r, :] + decay_neg[:, r] * Acc_r, Acc_0 = 0
+            def accumulate(Acc_r, r_terms):
+                coef_r, decay_r, B_r = r_terms
+                Acc_rp1 = coef_r[:, None] * B_r + decay_r[:, None] * Acc_r
+                return Acc_rp1, Acc_rp1
+
+            _, Acc_neg = lax.scan(
+                accumulate,
+                jnp.zeros((Nmu_neg, mathscr_B_series.shape[-1])),
+                (coef_neg.T[:-1], decay_neg.T[:-1], jnp.moveaxis(Bneg, 1, 0)[:-1]),
+            )                                                               # Acc_1, ..., Acc_{NLayers-1}
+            Acc_neg = jnp.concatenate([jnp.zeros((1,) + Acc_neg.shape[1:]), Acc_neg], axis=0)
 
             # Transmit from the top of the layer containing `tau` to `tau`
-            expfac_neg = np.exp(M_inv_neg[:, None] * (scaled_tau_arr_lm1 - scaled_tau)[None, :])  # (Nneg, Ntau)
-            sol_neg = sol_neg + Acc_neg[:, Acc_index, :] * expfac_neg[:, :, None]                 # (Nneg, Ntau, Nphi)
+            expfac_neg = jnp.exp(M_inv_neg[:, None] * (scaled_tau_arr_lm1 - scaled_tau)[None, :])  # (Nneg, Ntau)
+            sol_neg = sol_neg + jnp.moveaxis(Acc_neg[l], 0, 1) * expfac_neg[:, :, None]            # (Nneg, Ntau, Nphi)
 
         solutions.append(sol_neg)
     # --------------------------------------------------------------------------------------------------------------------------
@@ -501,8 +466,8 @@ def _TMS_correction(
     if len(solutions) == 1:
         return solutions[0]
     if len(solutions) == 0:
-        return np.zeros((0, l.size, Nphi))
-    return np.concatenate(solutions, axis=0)
+        return jnp.zeros((0, l.size, mathscr_B_series.shape[-1]))
+    return jnp.concatenate(solutions, axis=0)
 
 
 # 17 coefficients of the Taylor series of phi2(z) = (e^z - 1 - z)/z^2 = sum_k z^k / (k + 2)!,
@@ -510,8 +475,7 @@ def _TMS_correction(
 _PHI2_TAYLOR_COEFFS = 1.0 / np.cumprod(np.arange(2.0, 19.0))
 def _IMS_correction(
     abs_mu_neg,                     # Absolute values of negative-hemisphere `mu`
-    IMS_series,                     # Scalar factor times the square-bracketed Legendre series, for each of `boundaries`
-    boundaries,                     # Sorted indices of the layer boundaries whose series are in `IMS_series`
+    IMS_series,                     # Scalar factor times the square-bracketed Legendre series, for each layer boundary
     tau,                            # Optical depths of the evaluation points (NOT delta-scaled)
     l,                              # Atmospheric layer indices of the evaluation points
     tau_derivative_order,           # Order of the derivative with respect to tau (an antiderivative if -1)
@@ -520,7 +484,7 @@ def _IMS_correction(
 ):
     """IMS correction to the intensity at arbitrary downward `mu` evaluation points.
     Refer to section 3.7.2 of the Comprehensive Documentation.
-    Returns an ndarray of shape (Nneg, Ntau, Nphi).
+    Returns an array of shape (Nneg, Ntau, Nphi).
     This function is private and should be called only through the closures that `_NT_corrections` creates.
     The boundary statics are indexed 0, ..., NLayers where set 0 (top of atmosphere)
     equals set 1. Layers are 0-indexed, so layer `l` is layer l + 1 of section 3.7.2
@@ -530,15 +494,14 @@ def _IMS_correction(
     |          Variable            |          Type / Shape        |
     | ---------------------------- | ---------------------------- |
     | `abs_mu_neg`                 | `Nneg`                       |
-    | `IMS_series`                 | `Nboundaries x Nneg x Nphi`  |
-    | `boundaries`                 | `Nboundaries`                |
+    | `IMS_series`                 | `(NLayers + 1) x Nneg x Nphi`|
     | `tau`                        | `Ntau`                       |
     | `l`                          | `Ntau`                       |
     | `tau_derivative_order`       | scalar                       |
     | `scaled_mu0`                 | `NLayers + 1`                |
     | `tau_arr_with_0`             | `NLayers + 1`                |
     """
-    exp_tau_mu = np.exp(-tau[None, :] / abs_mu_neg[:, None])            # (Nneg, Ntau)
+    exp_tau_mu = jnp.exp(-tau[None, :] / abs_mu_neg[:, None])           # (Nneg, Ntau)
 
     def chi_kernels(smu0):
         """The `tau`-derivatives of chi of orders `tau_derivative_order` and `tau_derivative_order - 1`
@@ -548,14 +511,15 @@ def _IMS_correction(
         mu = smu0 (|z| < 1) chi is evaluated through phi2(z), and phi2 through its Taylor series."""
         x = 1 / abs_mu_neg[:, None] - 1 / smu0[None, :]                 # (Nneg, Ntau)
         z = -tau[None, :] * x
-        near_singularity = np.abs(z) < 1.0
-        x_safe = np.where(x == 0.0, 1.0, x)
-        exp_tau_smu0 = np.exp(-tau / smu0)[None, :]
+        near_singularity = jnp.abs(z) < _IMS_TAYLOR_RADIUS
+        x_safe = jnp.where(near_singularity | (x == 0.0), 1.0, x)
+        z_near = jnp.where(near_singularity, z, 0.0)
+        exp_tau_smu0 = jnp.exp(-tau / smu0)[None, :]
         phi2 = _PHI2_TAYLOR_COEFFS[-1]
         for c in _PHI2_TAYLOR_COEFFS[-2::-1]:                           # Horner evaluation
-            phi2 = phi2 * z + c
+            phi2 = phi2 * z_near + c
 
-        chi = np.where(
+        chi = jnp.where(
             near_singularity,
             tau[None, :] ** 2 * exp_tau_smu0 * phi2 / (abs_mu_neg[:, None] * smu0[None, :]),
             (
@@ -563,7 +527,7 @@ def _IMS_correction(
             ) / (abs_mu_neg[:, None] * smu0[None, :] * x_safe),
         )
         if tau_derivative_order == 0:
-            return chi, np.zeros_like(chi)
+            return chi, jnp.zeros_like(chi)
         # chi solves the transfer equation |mu| d(chi)/d(tau) = tau exp(-tau / smu0) / smu0 - chi
         if tau_derivative_order == 1:
             return (tau[None, :] * exp_tau_smu0 / smu0[None, :] - chi) / abs_mu_neg[:, None], chi
@@ -578,8 +542,8 @@ def _IMS_correction(
     w = (tau - t0) / thickness_l                                        # (Ntau,)
 
     # The scalar factor times the square-bracketed Legendre series (DISORT's `PSPIKE`) of the two boundary sets
-    scalP_lo = np.moveaxis(IMS_series[np.searchsorted(boundaries, l)], 0, 1)      # (Nneg, Ntau, Nphi)
-    scalP_hi = np.moveaxis(IMS_series[np.searchsorted(boundaries, l + 1)], 0, 1)  # (Nneg, Ntau, Nphi)
+    scalP_lo = jnp.moveaxis(IMS_series[l], 0, 1)                        # (Nneg, Ntau, Nphi)
+    scalP_hi = jnp.moveaxis(IMS_series[l + 1], 0, 1)                    # (Nneg, Ntau, Nphi)
 
     # The derivative (antiderivative) of the interpolated correction is the interpolated derivative (antiderivative)
     # plus (minus) the difference of the boundary correction functions of one order lower divided by the layer

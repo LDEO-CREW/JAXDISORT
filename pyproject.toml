@@ -6,15 +6,16 @@ build-backend = "setuptools.build_meta"
 dependencies = [
   "numpy>=1.24.4",
   "scipy>=1.15.0",
+  "jax>=0.12.1",
 ]
-name = "PythonicDISORT"
-version = "2.0.1"
+name = "JAXDISORT"
+version = "0.1.0"
 authors = [
   { name="Dion HO Jia Xu", email="dh3065@columbia.edu" },
 ]
-description = "Discrete Ordinates Solver for the (1D) Radiative Transfer Equation in a single or multi-layer atmosphere."
+description = "JAX port of PythonicDISORT: a differentiable, GPU-capable Discrete Ordinates Solver for the (1D) Radiative Transfer Equation in a single or multi-layer atmosphere."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 classifiers = [
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: MIT License",
@@ -22,7 +23,8 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-pytest = ["pytest >= 6.2.5"]
+cuda13 = ["jax[cuda13]>=0.12.1"]
+pytest = ["pytest >= 6.2.5", "PythonicDISORT==2.0.1"]
 notebook_dependencies = [
 	"jupyter>1.0.0",
 	"notebook>6.5.2",
@@ -30,4 +32,4 @@ notebook_dependencies = [
 ]
 
 [project.urls]
-"Homepage" = "https://github.com/LDEO-CREW/Pythonic-DISORT"
+"Homepage" = "https://github.com/LDEO-CREW/JAXDISORT"

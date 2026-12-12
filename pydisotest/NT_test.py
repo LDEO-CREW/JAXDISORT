@@ -1,6 +1,6 @@
 import numpy as np
-import PythonicDISORT
-from PythonicDISORT.subroutines import _compare_antiderivative, _compare_derivative
+import JAXDISORT
+from JAXDISORT.subroutines import _compare_antiderivative, _compare_derivative
 from math import pi
 import pytest
 
@@ -28,7 +28,7 @@ tau_eval = np.concatenate([[0], tau_arr, rng.uniform(0, tau_arr[-1], 2)])
 
 
 def _pydisort(NT_cor, **kwargs):
-    return PythonicDISORT.pydisort(
+    return JAXDISORT.jaxdisort(
         tau_arr, omega_arr,
         Leg_coeffs_all,
         mu0, I0, phi0,
@@ -64,7 +64,7 @@ def test_NT_Fourier_error_passthrough():
 
     for tau_derivative_order in (0, -1, 1):
         Fourier_error_ref = u_false(tau_eval, phi_eval, tau_derivative_order, True)[1]
-        assert np.isscalar(Fourier_error_ref) and Fourier_error_ref >= 0
+        assert np.ndim(Fourier_error_ref) == 0 and Fourier_error_ref >= 0
 
         vals, Fourier_error = u_true(tau_eval, phi_eval, tau_derivative_order, True)
         ref = u_true(tau_eval, phi_eval, tau_derivative_order)
@@ -72,7 +72,7 @@ def test_NT_Fourier_error_passthrough():
         assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-12 * Fourier_error_ref
 
         Fourier_error_ref = u_false_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order, True)[1]
-        assert np.isscalar(Fourier_error_ref) and Fourier_error_ref >= 0
+        assert np.ndim(Fourier_error_ref) == 0 and Fourier_error_ref >= 0
 
         vals, Fourier_error = u_true_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order, True)
         ref = u_true_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order)
@@ -154,11 +154,11 @@ def test_NT_tau_continuity_at_layer_boundaries():
 def test_NT_mu0_at_quadrature_node():
     """`pydisort` no longer forbids `mu0` from coinciding with a quadrature node when
     `NT_cor=True`; the corrected intensity must be finite there and continuous in `mu0`."""
-    mu_q = PythonicDISORT.subroutines.Gauss_Legendre_quad(NQuad // 2)[0]
+    mu_q = JAXDISORT.subroutines.Gauss_Legendre_quad(NQuad // 2)[0]
     mu0_sing = mu_q[2]
 
     def solve(m0):
-        return PythonicDISORT.pydisort(
+        return JAXDISORT.jaxdisort(
             tau_arr, omega_arr,
             Leg_coeffs_all,
             m0, I0, phi0,
