@@ -369,6 +369,8 @@ def exprel(x):
 
 
 
+# The cached nodes and weights are never modified: `Gauss_Legendre_quad` returns new arrays.
+_roots_legendre = lru_cache(maxsize=32)(sc.special.roots_legendre)
 def Gauss_Legendre_quad(N, c=0, d=1):
     """Generates Gauss-Legendre quadrature zero points and weights for integration from c to d.
 
@@ -389,7 +391,7 @@ def Gauss_Legendre_quad(N, c=0, d=1):
         Quadrature weights.
 
     """
-    mu_arr_pos, W = sc.special.roots_legendre(int(N))
+    mu_arr_pos, W = _roots_legendre(int(N))
 
     return transform_interval(mu_arr_pos, c, d, -1, 1), transform_weights(W, c, d, -1, 1)
 

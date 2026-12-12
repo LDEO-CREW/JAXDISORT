@@ -258,13 +258,10 @@ def _assemble_intensity_and_fluxes(
         direct beam which is reclassified as diffuse (refer to section 3.8 of the Comprehensive Documentation)."""
         if not there_is_beam_source:
             return jnp.zeros(tau.size), jnp.zeros(tau.size)
-        direct_beam = I0 * (-1 / mu0_arr[l]) ** tau_derivative_order * jnp.exp(
-            -(slant_tau_arr_with_0[l] + (tau - tau_arr_with_0[l]) / mu0_arr[l])
+        return _direct_beam_kernel(
+            I0, mu0_arr, slant_tau_arr_with_0, tau_arr_with_0, scale_tau, scaled_mu0_arr, scaled_slant_tau_arr_with_0,
+            scaled_tau_arr_with_0, tau, l, scaled_tau, tau_derivative_order=tau_derivative_order,
         )
-        direct_beam_scaled = I0 * (-scale_tau[l] / scaled_mu0_arr[l]) ** tau_derivative_order * jnp.exp(
-            -(scaled_slant_tau_arr_with_0[l] + (scaled_tau - scaled_tau_arr_with_0[l]) / scaled_mu0_arr[l])
-        )
-        return direct_beam, direct_beam_scaled
     # --------------------------------------------------------------------------------------------------------------------------
 
 
@@ -439,3 +436,18 @@ def _um_at_nodes_kernel(
             _poly_tau_derivative(Nscoeffs, mathscr_v_coeffs[l, nodes, :], scaled_tau, tau_derivative_order).T
         ))
     return um
+
+
+@partial(jax.jit, static_argnames=("tau_derivative_order",))
+def _direct_beam_kernel(
+    I0, mu0_arr, slant_tau_arr_with_0, tau_arr_with_0, scale_tau, scaled_mu0_arr, scaled_slant_tau_arr_with_0,
+    scaled_tau_arr_with_0, tau, l, scaled_tau, *, tau_derivative_order,
+):
+    """The computation of `_direct_beam` (in `_assemble_intensity_and_fluxes`)."""
+    direct_beam = I0 * (-1 / mu0_arr[l]) ** tau_derivative_order * jnp.exp(
+        -(slant_tau_arr_with_0[l] + (tau - tau_arr_with_0[l]) / mu0_arr[l])
+    )
+    direct_beam_scaled = I0 * (-scale_tau[l] / scaled_mu0_arr[l]) ** tau_derivative_order * jnp.exp(
+        -(scaled_slant_tau_arr_with_0[l] + (scaled_tau - scaled_tau_arr_with_0[l]) / scaled_mu0_arr[l])
+    )
+    return direct_beam, direct_beam_scaled

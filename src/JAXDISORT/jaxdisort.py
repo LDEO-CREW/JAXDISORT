@@ -5,7 +5,9 @@ from JAXDISORT._NT_corrections import _NT_corrections
 import warnings
 
 import numpy as np
+import jax
 import jax.numpy as jnp
+from functools import partial
 from math import pi
 
 
@@ -436,18 +438,9 @@ def jaxdisort(
             raise ValueError("tau input outside the tau range specified for the atmosphere (check `tau_arr`).")
         if tau_derivative_order is True or tau_derivative_order not in (-1, 0, 1):
             raise ValueError("`tau_derivative_order` must be -1 (antiderivative), 0 or 1 (derivative).")
-        # Atmospheric layer indices: smallest l with tau <= tau_arr[l]
-        l = jnp.searchsorted(tau_arr, tau, side="left")
-        if is_delta_scaled:
-            scaled_tau = scaled_tau_arr_with_0[l + 1] - (tau_arr[l] - tau) * scale_tau[l]
-            # At the top of its layer (only tau = 0) the point is referenced to the top, so that it is exactly the
-            # delta-scaled top also when the line above is fused into a multiply-add (under `jax.jit`)
-            scaled_tau = jnp.where(
-                tau == tau_arr_with_0[l], scaled_tau_arr_with_0[l] + (tau - tau_arr_with_0[l]) * scale_tau[l], scaled_tau
-            )
-        else:
-            scaled_tau = jnp.asarray(tau, dtype=_DTYPE)
-        return l, scaled_tau
+        return _layers_and_scaled_tau(
+            tau, tau_arr, tau_arr_with_0, scaled_tau_arr_with_0, scale_tau, is_delta_scaled=is_delta_scaled
+        )
     # --------------------------------------------------------------------------------------------------------------------------
 
     # Direct beam: its slant optical depth at each layer boundary and its cosine in each layer,
@@ -531,3 +524,20 @@ def jaxdisort(
     )
 
     return mu_arr, flux_up, flux_down, u0, u
+
+
+@partial(jax.jit, static_argnames=("is_delta_scaled",))
+def _layers_and_scaled_tau(tau, tau_arr, tau_arr_with_0, scaled_tau_arr_with_0, scale_tau, *, is_delta_scaled):
+    """The layer indices and delta-scaled values of the optical depths `tau` (the computation of `_process_tau`)."""
+    # Atmospheric layer indices: smallest l with tau <= tau_arr[l]
+    l = jnp.searchsorted(tau_arr, tau, side="left")
+    if is_delta_scaled:
+        scaled_tau = scaled_tau_arr_with_0[l + 1] - (tau_arr[l] - tau) * scale_tau[l]
+        # At the top of its layer (only tau = 0) the point is referenced to the top, so that it is exactly the
+        # delta-scaled top also when the line above is fused into a multiply-add
+        scaled_tau = jnp.where(
+            tau == tau_arr_with_0[l], scaled_tau_arr_with_0[l] + (tau - tau_arr_with_0[l]) * scale_tau[l], scaled_tau
+        )
+    else:
+        scaled_tau = jnp.asarray(tau, dtype=_DTYPE)
+    return l, scaled_tau

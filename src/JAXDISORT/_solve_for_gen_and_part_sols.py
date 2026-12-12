@@ -3,7 +3,7 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 import warnings
-from functools import lru_cache, partial
+from functools import partial
 
 from JAXDISORT.subroutines import (
     Gauss_Legendre_quad,
@@ -16,7 +16,6 @@ from JAXDISORT.subroutines import (
 )
 
 
-@lru_cache(maxsize=32)
 def _asso_leg_recurrence_coeffs(NFourier, NLeg):
     """Coefficients of the three-term recurrence of `_asso_leg_table_by_offset`,
     each of shape (NLeg, NFourier, 1), and its diagonal seed and first-step factors, each of shape (NFourier, 1).

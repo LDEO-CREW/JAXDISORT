@@ -26,8 +26,18 @@ arguments and measurements that support them, and its status, for later work on 
   pseudo-inverse, which would have to run for every pair under `jit`/`vmap`. The other pairs keep the LU solve.
 - **Precision**: `jax_enable_x64` is set on import (Part 1 is float64 only).
 - **Names**: package `JAXDISORT`, solver `jaxdisort`, alias `pydisort`.
-- **Caches**: the `cache_asso_leg` argument and its table cache are removed; the remaining caches are kept only where
-  they still save time per call (measured at Gate C).
+- **Caches**: the `cache_asso_leg` argument and its table cache are removed, and so is the cache of the associated
+  Legendre recurrence coefficients (they are only computed while tracing); PythonicDISORT's caches of the
+  Gauss-Legendre nodes (about 0.2 ms per call) and of the Fourier weights of BC and BDRF functions are kept.
+- **Goal: GPUs** (user, 2026-12-12): JAXDISORT is to show excellent GPU acceleration and scaling (`jit` + `vmap` over
+  columns, wavelengths and Jacobian tangents). CPU speed matters little: PythonicDISORT and Stamnes' DISORT are only a
+  CPU baseline, a sense of how much optimization to push for.
+- **Eager calls** (Gate C; user's pick, 2026-12-12): a warm eager call does not retrace; it pays JAX's dispatch, 13 to
+  40 us per call of a compiled function and 25 to 120 us per `jax.numpy` operation outside one (here), against 1 to 3
+  us per NumPy operation. Speed is judged on one compiled call (solve and evaluation under one `jax.jit`). Of the
+  changes that only speed up eager calls, the user kept the arithmetic of `_process_tau` and `_direct_beam` as compiled
+  functions (-8% and -3% at the retrieval size, +4 and +11 lines) and rejected compiling the setup blocks with NumPy
+  for concrete inputs (-2% there, ~+110 lines) and one compiled function per output function (~+150 lines more).
 - **`exprel`** (no JAX equivalent) is a public function of `subroutines.py`.
 - **Test tolerances** (user, 2026-12-12): the 1e-12 tolerances of PythonicDISORT's tests (consistency and identity
   checks) are unified to 1e-11, stricter than necessary as they were; with the Jacobi eigensolver of GPUs one
@@ -109,5 +119,9 @@ user chose plain block Thomas since such errors are far below what radiances nee
   forward 46 columns/s at batch 1, 854 at 64, 1069 at 256; 7-column forward-mode Jacobians 31, 161 at 64; PythonicDISORT
   0.3-0.5 s per forward on one core. A 7-column Jacobian of 64 columns peaks at 20 GB (block Thomas keeps the
   elimination factors of every layer, mode, tangent and column): chunk Jacobians by about 64 columns on a 40 GB GPU.
-- Remaining: the full suite in jit and vmap modes after the fixes; Gate C (`--jaxdisort-mode=bench`); clean
-  throughput measurements (CPU 1 and 12 threads, GPU) on an idle machine.
+- **Gate C, CPU** (12 threads, warm, solve and evaluation of the fluxes and of the intensity at 4 x 5 x 2 points):
+  at the retrieval size (48 streams, 16 layers, 32 Fourier modes, NT, IotS) one compiled call takes 207 ms against
+  PythonicDISORT's 241 ms, an eager call 220 ms (249 ms before the two compiled functions above); on test problem 8c
+  (8 streams, 2 layers, IotS) a compiled call takes 0.31 ms, an eager call 16 ms, PythonicDISORT 2.2 ms.
+  `pytest --jaxdisort-mode=bench` times every call of the suite, eager and compiled, against PythonicDISORT.
+- Remaining: clean GPU scaling measurements (`bench/columns.py`) on an idle machine.

@@ -35,7 +35,8 @@ def pytest_addoption(parser):
         " `jax.vmap` over two columns (the second with `tau_arr` scaled by 1.001), and must agree with the eager"
         " evaluation to 1e-11 (relative to the largest eager value; 1e-14 absolute); the tests then check the eager values."
         " bench: every untraced `jaxdisort` call is also timed, warm (after compilation), against PythonicDISORT 2.0.1"
-        " with the same arguments (the solve and an evaluation of the fluxes and intensities); see --jaxdisort-bench-out.",
+        " with the same arguments (the solve and an evaluation of the fluxes and intensities), both eager and compiled"
+        " as one `jax.jit` function of its nonzero float inputs; see --jaxdisort-bench-out.",
     )
     parser.addoption("--jaxdisort-bench-out", default="jaxdisort_bench.json", help="Output file of --jaxdisort-mode=bench.")
 
@@ -65,15 +66,22 @@ _BENCH_CONTEXT = {}
 def pytest_sessionfinish(session):
     if session.config.getoption("--jaxdisort-mode") != "bench" or not _BENCH:
         return
-    ratios = np.array([entry["JAXDISORT_s"] / entry["PythonicDISORT_s"] for entry in _BENCH])
+    def stats(key):
+        entries = [entry for entry in _BENCH if isinstance(entry[key], float)]
+        ratios = np.array([entry[key] / entry["PythonicDISORT_s"] for entry in entries])
+        return dict(
+            calls=len(entries), geometric_mean_ratio=float(np.exp(np.mean(np.log(ratios)))),
+            median_ratio=float(np.median(ratios)), max_ratio=float(np.max(ratios)), slower_calls=int(np.sum(ratios > 1)),
+        )
+
     summary = dict(
-        calls=len(_BENCH), geometric_mean_ratio=float(np.exp(np.mean(np.log(ratios)))),
-        median_ratio=float(np.median(ratios)), max_ratio=float(np.max(ratios)), slower_calls=int(np.sum(ratios > 1)),
+        eager=stats("JAXDISORT_s"), jit=stats("JAXDISORT_jit_s"),
+        jit_failures=sum(not isinstance(entry["JAXDISORT_jit_s"], float) for entry in _BENCH),
         threads=dict((name, os.environ.get(name)) for name in ("XLA_FLAGS", "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS")),
     )
     with open(session.config.getoption("--jaxdisort-bench-out"), "w") as file:
         json.dump(dict(summary=summary, calls=_BENCH), file, indent=1)
-    print("\nJAXDISORT / PythonicDISORT warm time:", json.dumps(summary))
+    print("\nJAXDISORT / PythonicDISORT warm time (eager; one jitted call):", json.dumps(summary))
 
 
 def _timed_jaxdisort(real):
@@ -83,13 +91,37 @@ def _timed_jaxdisort(real):
 
     signature = inspect.signature(real)
 
-    def evaluate(outputs, tau_arr, interpolate_mu):
+    def evaluate(outputs, tau_arr, interpolate_mu, wait=True):
         tau = np.linspace(0, np.atleast_1d(tau_arr)[-1], 5)
         values = [outputs[1](tau), *outputs[2](tau)]
         if len(outputs) == 5:
             values.append(outputs[4](np.array([-0.7, -0.2, 0.3, 0.9]), tau, np.array([0.0, 1.0])) if interpolate_mu
                           else outputs[4](tau, np.array([0.0, 1.0])))
-        return [np.asarray(value) for value in values]  # Waits for the computation
+        return [np.asarray(value) for value in values] if wait else values  # NumPy: waits for the computation
+
+    def compiled_call(inputs):
+        """The solve and `evaluate` as one jitted function of the nonzero float inputs, which are traced as in
+        `_traced_jaxdisort`, and those inputs; a zero input stays a constant, as it typically is in a user's function."""
+        BDRF = inputs["BDRF"]
+        with_callables = (
+            callable(BDRF) or any(map(callable, BDRF)) or callable(inputs["b_pos"]) or callable(inputs["b_neg"])
+        )
+        names = [name for name in _FLOAT_INPUTS if not callable(inputs[name]) and np.any(np.asarray(inputs[name]) != 0)]
+        if not np.asarray(inputs["I0"]) > 0:
+            names = [name for name in names if name not in ("I0", "mu0")]
+        if with_callables:
+            names = [name for name in names if name not in ("mu0", "phi0")]
+        traced = {name: jnp.asarray(inputs[name], dtype=float) for name in names}
+        if not callable(BDRF):
+            traced["BDRF"] = {i: jnp.asarray(m, dtype=float) for i, m in enumerate(BDRF) if not callable(m) and np.any(m)}
+
+        def run(traced):
+            new_inputs = dict(inputs, **{name: value for name, value in traced.items() if name != "BDRF"})
+            if "BDRF" in traced:
+                new_inputs["BDRF"] = [traced["BDRF"].get(i, m) for i, m in enumerate(BDRF)]
+            return evaluate(real(**new_inputs), inputs["tau_arr"], inputs["interpolate_mu"], wait=False)
+
+        return jax.jit(run), traced
 
     def best_time(function):
         times, start = [], time.perf_counter()
@@ -109,12 +141,19 @@ def _timed_jaxdisort(real):
                 evaluate(outputs, inputs["tau_arr"], inputs["interpolate_mu"])  # Compiles the evaluation kernels
                 jax_s = best_time(lambda: evaluate(real(**inputs), inputs["tau_arr"], inputs["interpolate_mu"]))
                 py_s = best_time(lambda: evaluate(PythonicDISORT.pydisort(**inputs), inputs["tau_arr"], inputs["interpolate_mu"]))
-                _BENCH.append(dict(
-                    test=_BENCH_CONTEXT.get("test"), NQuad=inputs["NQuad"], NLayers=int(np.size(inputs["tau_arr"])),
-                    interpolate_mu=bool(inputs["interpolate_mu"]), JAXDISORT_s=jax_s, PythonicDISORT_s=py_s,
-                ))
             except Exception:  # E.g. evaluation points outside a test's atmosphere; the test itself is unaffected
-                pass
+                return outputs
+            try:
+                function, traced = compiled_call(inputs)
+                jax.block_until_ready(function(traced))  # Compiles
+                jit_s = best_time(lambda: jax.block_until_ready(function(traced)))
+            except Exception as error:  # Recorded, e.g. a user function which cannot be traced
+                jit_s = repr(error)[:200]
+            _BENCH.append(dict(
+                test=_BENCH_CONTEXT.get("test"), NQuad=inputs["NQuad"], NLayers=int(np.size(inputs["tau_arr"])),
+                interpolate_mu=bool(inputs["interpolate_mu"]), JAXDISORT_s=jax_s, PythonicDISORT_s=py_s,
+                JAXDISORT_jit_s=jit_s,
+            ))
         return outputs
 
     return wrapper
@@ -128,7 +167,10 @@ _ATOL = 1e-14  # E.g. the difference of two O(1) beams which is exactly 0 on the
 
 
 def _traced_jaxdisort(real, mode):
-    """`jaxdisort` whose output functions also evaluate every call traced (see `pytest_addoption`)."""
+    """`jaxdisort` whose output functions also evaluate every call traced (see `pytest_addoption`), unless the test
+    traces the call itself."""
+    from JAXDISORT.subroutines import _is_concrete
+
     signature = inspect.signature(real)
 
     def wrapper(*args, **kwargs):
@@ -136,6 +178,8 @@ def _traced_jaxdisort(real, mode):
         bound.apply_defaults()
         inputs = dict(bound.arguments)
         outputs = real(**inputs)  # The checks, the warnings and the reference values
+        if not _is_concrete(inputs):
+            return outputs
         BDRF = inputs["BDRF"]
         with_callables = (
             callable(BDRF) or any(map(callable, BDRF)) or callable(inputs["b_pos"]) or callable(inputs["b_neg"])
@@ -167,6 +211,8 @@ def _traced_jaxdisort(real, mode):
 
             def evaluate(*args, **kwargs):
                 reference = eager_function(*args, **kwargs)
+                if not _is_concrete(args):  # The test traces the evaluation points itself
+                    return reference
                 points, rest = args[: len(point_names)], args[len(point_names) :]
                 traced_points = {
                     i: jnp.asarray(point, dtype=float)

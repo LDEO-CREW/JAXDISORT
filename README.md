@@ -30,8 +30,9 @@ Called eagerly, `jaxdisort` (also available as `pydisort`) is a drop-in replacem
 import JAXDISORT
 mu_arr, flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(tau_arr, omega_arr, Leg_coeffs_all, mu0, I0, phi0, NQuad)
 ```
-To differentiate, compile or batch, transform a function which calls `jaxdisort` and evaluates its outputs
-(the output functions themselves cannot be returned from `jax.jit`):
+Eager calls pay JAX's dispatch for every operation. To compile (for speed), differentiate or batch, transform a
+function which calls `jaxdisort` and evaluates its outputs (the output functions themselves cannot be returned from
+`jax.jit`):
 ```python
 import jax
 import numpy as np
@@ -82,7 +83,8 @@ The tests of PythonicDISORT, against a F2PY-wrapped Stamnes' DISORT (version 4.0
 
 `pytest --jaxdisort-mode=jit` and `pytest --jaxdisort-mode=vmap` repeat every evaluation of every test with the inputs
 traced under `jax.jit` or `jax.vmap` and check it against the eager evaluation;
-`pytest --jaxdisort-mode=bench` times every call of the tests against PythonicDISORT.
+`pytest --jaxdisort-mode=bench` times every call of the tests (the solve and an evaluation of its outputs) against
+PythonicDISORT, both eager and compiled as one `jax.jit` function of its float inputs.
 
 # Installation
 * By cloning repository: `pip install .` in the `JAXDISORT` directory (CPU), or `pip install ".[cuda13]"` for NVIDIA GPUs
