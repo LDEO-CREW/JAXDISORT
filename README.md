@@ -110,7 +110,7 @@ LAPACK: near conservative scattering, radiances on a GPU can differ from those o
 Compiled kernels are cached per configuration (array shapes and options); a process which compiles very many
 distinct configurations should call `jax.clear_caches()` from time to time, since each CPU process can hold only a
 limited number of memory mappings (`vm.max_map_count` on Linux). Batched Jacobians need much memory: on a 40 GB GPU,
-a 7-column Jacobian of 16-layer, 48-stream columns takes about 20 GB per 64 columns.
+a 7-column Jacobian of 16-layer, 48-stream columns takes about 23 GB per 128 columns.
 
 # Acknowledgements
 

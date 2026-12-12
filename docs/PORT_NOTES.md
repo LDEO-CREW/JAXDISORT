@@ -61,6 +61,12 @@ slab above, whose reflection is bounded in the flux norm. Block Thomas (`_block_
 from the top without pivoting between block rows, LU with partial pivoting within each diagonal block, two
 `lax.scan`s over the layers) is thus always defined.
 
+**Cost.** As the superdiagonal block of row block r - 1 is zero in its upper half, the elimination needs only the last
+N columns of the inverse of the reduced diagonal block (`Y`), so each layer solves N + 1 right-hand sides, not 2N + 1,
+and keeps an NQuad x N factor, not NQuad x NQuad. The solve is differentiated implicitly (`jax.custom_jvp`): the
+tangents of the solution solve the same system with the same factorization, so neither the factors nor their tangents
+are kept per tangent (see the GPU profile below).
+
 **Measured accuracy** (`pydisotest/JAX_banded_solver_test.py`, against the solution refined in extended precision;
 layer thickness 1e-6 to 1e3, up to 1024 layers, NQuad 4 to 64, omega up to 1 - 1e-6, albedo up to 1, a Hapke BDRF):
 backward stable (normwise backward error within 10 machine epsilons or 10 times that of `dgbsv`), and as accurate as
@@ -115,13 +121,33 @@ user chose plain block Thomas since such errors are far below what radiances nee
   eigensolver would bring them to 9e-12 at 3% (Jacobians) to 16% (forward) of the throughput. The user kept the default
   as long as intensities stay accurate to 1% (2026-12-12); `JAX_gpu_test.py` bounds GPU against CPU by 1e-7, about the
   accuracy of Stamnes' single-precision DISORT.
-- **Gate D, GPU** (`bench/columns.py`, retrieval configuration, A100-SXM4-40GB, idle machine, 2026-12-12): forward
-  46 columns/s at batch 1, 260 at 8, 709 at 32, 847 at 64, 997 at 128, 1073 at 256 (peak 30 GB); 7-column forward-mode
-  Jacobians 32, 117, 154, 160 at 64 (peak 20 GB), out of memory from 128. PythonicDISORT: 0.25 s per forward. Block
-  Thomas keeps the elimination factors of every layer, mode, tangent and column: chunk Jacobians by about 64 columns.
+- **Gate D, GPU** (`bench/columns.py`, retrieval configuration, A100-SXM4-40GB, idle machine, 2026-12-12, before the
+  optimizations below): forward 46 columns/s at batch 1, 260 at 8, 709 at 32, 847 at 64, 997 at 128, 1073 at 256
+  (peak 30 GB); 7-column forward-mode Jacobians 32, 117, 154, 160 at 64 (peak 20 GB), out of memory from 128.
+  PythonicDISORT: 0.25 s per forward.
 - **Gate C, CPU** (12 threads, warm, solve and evaluation of the fluxes and of the intensity at 4 x 5 x 2 points):
   at the retrieval size (48 streams, 16 layers, 32 Fourier modes, NT, IotS) one compiled call takes 207 ms against
   PythonicDISORT's 241 ms, an eager call 220 ms (249 ms before the two compiled functions above); on test problem 8c
   (8 streams, 2 layers, IotS) a compiled call takes 0.31 ms, an eager call 16 ms, PythonicDISORT 2.2 ms.
   `pytest --jaxdisort-mode=bench` times every call of the suite, eager and compiled, against PythonicDISORT.
-- Remaining: what limits GPU latency at small batches and throughput and Jacobian memory at large ones.
+- **GPU profile** (2026-12-12; JAX profiler traces of the retrieval configuration, kernel times attributed to
+  JAXDISORT's jitted functions; XLA cost and memory analyses):
+  - One column (22 ms) was bound by kernel launches: 3954 kernels and 4905 device copies per call, the GPU busy less
+    than half the time; the 1536-step Legendre recurrence of the NT corrections alone was 3087 kernels and 5 ms.
+  - At batch 256 (240 ms, GPU 94% busy) batched small dense linear algebra dominated: block Thomas's LU and triangular
+    solves on 48 x 48 blocks 38%, cuSOLVER's Jacobi `eigh` on 24 x 24 blocks 23%, layout transposes about 10%. Roofline
+    (XLA's count, which omits the cuSOLVER and cuBLAS calls): 0.55 flop/byte, 0.19 TFLOP/s (2% of the FP64 peak) and
+    345 GB/s (22% of the HBM bandwidth): small-matrix kernels, not compute, bound the throughput.
+  - A 7-column Jacobian at batch 64 (20 GB of temporaries) was mostly block Thomas's forward-mode tangents: the
+    elimination factors of every layer, mode and column for each of the 7 tangents.
+- **GPU and CPU optimizations** (user's pick, 2026-12-12; retrieval configuration, outputs within 5e-12 relative):
+  block Thomas with N + 1 right-hand sides (GPU forward -11% at batch 256, Jacobian -12%, CPU -8 to -10%; no added
+  lines); its implicit differentiation (Jacobian -28% on the GPU and -25% on the CPU, Jacobian memory -41%; +49 lines);
+  the Legendre recurrence unrolled 32 times (one column on the GPU 21 to 9 ms; -5% at batch 256; 1 line). Measured and
+  rejected: the dense boundary-condition solve (CPU 2 times slower, GPU out of memory at batch 256) and XLA's CUDA graphs
+  off (8% slower).
+- **GPU scaling after these** (`bench/columns.py`, A100, forward / 7-column Jacobian in columns per second): 16 layers
+  113 / 67 at batch 1, 1046 / 252 at 32, 1223 / 268 at 128 (23 GB), forward 1264 at 256; 32 layers 69 / 38, 568 / 129,
+  forward 634 at 256; 64 layers 39 / 25, 295 / 65, forward 313 at 128. Throughput scales as 1 / NLayers and saturates
+  from batch 32 to 128; memory grows with batch x NLayers. The remaining ceiling is cuSOLVER's and cuBLAS's batched
+  small-matrix kernels (about 60% of the GPU time); float32 is Part 2.

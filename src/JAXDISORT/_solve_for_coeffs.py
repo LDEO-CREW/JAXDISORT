@@ -100,7 +100,10 @@ def _coeffs_kernel(
         NFourier=NFourier, N=N, Nscoeffs=Nscoeffs, NLayers=NLayers, NBDRF=NBDRF,
     )
     if use_banded_solver:
-        C_collect = _block_tridiagonal_solve(D, A_upper, C_lower, RHS)
+        # Layers first, to scan over them
+        C_collect = jnp.moveaxis(_block_tridiagonal_solve(
+            *(jnp.moveaxis(X, -3, 0) for X in (D, A_upper, C_lower)), jnp.moveaxis(RHS, -2, 0)
+        ), 0, -2)
     else:
         # Dense LHS assembled from the blocks, one batched solve for all Fourier modes
         C_collect = jnp.linalg.solve(_dense_LHS(D, A_upper, C_lower), RHS.reshape(NFourier, -1, 1)).reshape(RHS.shape)
@@ -216,52 +219,98 @@ def _dense_LHS(D, A_upper, C_lower):
     return LHS.reshape(*batch, NLayers * NQuad, NLayers * NQuad)
 
 
+@jax.custom_jvp
 def _block_tridiagonal_solve(D, A_upper, C_lower, RHS):
     """Solves the block tridiagonal system of `_coeffs_kernel` by block Thomas: block Gaussian elimination from the top
     layer down without pivoting between block rows (LU with partial pivoting within each diagonal block), then back
-    substitution, each a `lax.scan` over the layers and batched over the leading axes.
+    substitution, each a `lax.scan` over the layers (the leading axis) and batched over the next axes.
 
     Row block r lists the intensities incident on layer r (downward at its top, upward at its bottom), so the leading
     block submatrix of order r + 1 is the problem of the slab of layers 0 to r with its incident intensities prescribed at
     both faces, which has a unique solution; no pivot block is singular. Eliminating the block row above is the adding of
     the slab above, whose reflection is bounded (refer to `docs/PORT_NOTES.md`).
 
-    Arguments of _block_tridiagonal_solve (leading axes `...`)
+    Arguments of _block_tridiagonal_solve (layers first, then the batch axes `...`)
     |   Variable   |             Shape              |
     | ------------ | ------------------------------ |
-    | `D`          | `... x L x NQuad x NQuad`      | Diagonal blocks
-    | `A_upper`    | `... x L-1 x NQuad/2 x NQuad`  | Upper halves of the subdiagonal blocks of row blocks 1 to L - 1 (the lower halves are 0)
-    | `C_lower`    | `... x L-1 x NQuad/2 x NQuad`  | Lower halves of the superdiagonal blocks of row blocks 0 to L - 2 (the upper halves are 0)
-    | `RHS`        | `... x L x NQuad`              |
+    | `D`          | `L x ... x NQuad x NQuad`      | Diagonal blocks
+    | `A_upper`    | `L-1 x ... x NQuad/2 x NQuad`  | Upper halves of the subdiagonal blocks of row blocks 1 to L - 1 (the lower halves are 0)
+    | `C_lower`    | `L-1 x ... x NQuad/2 x NQuad`  | Lower halves of the superdiagonal blocks of row blocks 0 to L - 2 (the upper halves are 0)
+    | `RHS`        | `L x ... x NQuad`              |
 
-    Returns the solution, of shape `... x L x NQuad`.
+    Returns the solution, of shape `L x ... x NQuad`. It is differentiated implicitly (`_block_tridiagonal_solve_jvp`).
     """
+    _, _, Y, z = _block_tridiagonal_eliminate(D, A_upper, C_lower, RHS)
+    return _block_tridiagonal_back(Y, C_lower, z)
+
+
+@_block_tridiagonal_solve.defjvp
+def _block_tridiagonal_solve_jvp(primals, tangents):
+    """Implicit differentiation: the tangent solves the same system, reusing its factorization."""
+    D, A_upper, C_lower, RHS = primals
+    dD, dA_upper, dC_lower, dRHS = tangents
+    lu, piv, Y, z = _block_tridiagonal_eliminate(D, A_upper, C_lower, RHS)
+    x = _block_tridiagonal_back(Y, C_lower, z)
     N = A_upper.shape[-2]
-    # Layers first, to scan over them
-    D, A_upper, C_lower = (jnp.moveaxis(X, -3, 0) for X in (D, A_upper, C_lower))
-    RHS = jnp.moveaxis(RHS, -2, 0)
-    C_upper_zeros = jnp.zeros(C_lower.shape[1:-2] + (N, C_lower.shape[-1]))
+    dLHS_x = jnp.einsum("l...ij, l...j -> l...i", dD, x)
+    dLHS_x = dLHS_x.at[1:, ..., :N].add(jnp.einsum("l...ij, l...j -> l...i", dA_upper, x[:-1]))
+    dLHS_x = dLHS_x.at[:-1, ..., N:].add(jnp.einsum("l...ij, l...j -> l...i", dC_lower, x[1:]))
+    return x, _block_tridiagonal_back(Y, C_lower, _block_tridiagonal_forward(lu, piv, A_upper, dRHS - dLHS_x))
+
+
+def _block_tridiagonal_eliminate(D, A_upper, C_lower, RHS):
+    """Block Gaussian elimination down the layers for `_block_tridiagonal_solve` (same arguments): the LU factorizations
+    `lu`, `piv` of the reduced diagonal blocks, `Y`, the last NQuad/2 columns of their inverses (but the last's), and
+    `z`, the reduced right-hand sides solved with the reduced diagonal blocks."""
+    N = A_upper.shape[-2]
+    # The superdiagonal block of row block r - 1 is [0; C_lower_{r-1}], so its product with D_reduced^-1 is Y C_lower_{r-1}
+    # with Y the last N columns of D_reduced^-1: the solves need N + 1 right-hand sides, not 2N + 1
+    last_columns = jnp.broadcast_to(jnp.eye(2 * N)[:, N:], D.shape[1:-1] + (N,))
 
     def eliminate(carry, blocks):
         """Eliminates the subdiagonal block of row block r with the (reduced) row block r - 1."""
         D_reduced, RHS_reduced = carry  # Of row block r - 1
         A_upper_r, C_lower_rm1, D_r, RHS_r = blocks
-        C_rm1 = jnp.concatenate([C_upper_zeros, C_lower_rm1], axis=-2)
-        # [W, z] = D_reduced^-1 [C_{r-1}, RHS_reduced]
-        Wz = jnp.linalg.solve(D_reduced, jnp.concatenate([C_rm1, RHS_reduced[..., None]], axis=-1))
-        W, z = Wz[..., :-1], Wz[..., -1]
+        lu, piv = jax.scipy.linalg.lu_factor(D_reduced)
+        Yz = jax.scipy.linalg.lu_solve((lu, piv), jnp.concatenate([last_columns, RHS_reduced[..., None]], axis=-1))
+        Y, z = Yz[..., :-1], Yz[..., -1]
         # Only the upper half of row block r has a subdiagonal block
-        D_r = D_r.at[..., :N, :].add(-A_upper_r @ W)
+        D_r = D_r.at[..., :N, :].add(-(A_upper_r @ Y) @ C_lower_rm1)
         RHS_r = RHS_r.at[..., :N].add(-(A_upper_r @ z[..., None])[..., 0])
-        return (D_r, RHS_r), (W, z)
+        return (D_r, RHS_r), (lu, piv, Y, z)
 
-    (D_last, RHS_last), (W, z) = lax.scan(eliminate, (D[0], RHS[0]), (A_upper, C_lower, D[1:], RHS[1:]))
-    x_last = jnp.linalg.solve(D_last, RHS_last[..., None])[..., 0]
+    (D_last, RHS_last), (lu, piv, Y, z) = lax.scan(eliminate, (D[0], RHS[0]), (A_upper, C_lower, D[1:], RHS[1:]))
+    lu_last, piv_last = jax.scipy.linalg.lu_factor(D_last)
+    z_last = jax.scipy.linalg.lu_solve((lu_last, piv_last), RHS_last[..., None])[..., 0]
+    return (
+        jnp.concatenate([lu, lu_last[None]]), jnp.concatenate([piv, piv_last[None]]), Y,
+        jnp.concatenate([z, z_last[None]]),
+    )
 
-    def substitute(x_next, Wz_r):
-        W_r, z_r = Wz_r
-        x_r = z_r - (W_r @ x_next[..., None])[..., 0]
+
+def _block_tridiagonal_forward(lu, piv, A_upper, RHS):
+    """The `z` of `_block_tridiagonal_eliminate` for another right-hand side `RHS`, given its `lu` and `piv`."""
+    N = A_upper.shape[-2]
+
+    def forward(z_prev, blocks):
+        lu_r, piv_r, A_upper_r, RHS_r = blocks
+        RHS_r = RHS_r.at[..., :N].add(-(A_upper_r @ z_prev[..., None])[..., 0])
+        z_r = jax.scipy.linalg.lu_solve((lu_r, piv_r), RHS_r[..., None])[..., 0]
+        return z_r, z_r
+
+    z_0 = jax.scipy.linalg.lu_solve((lu[0], piv[0]), RHS[0][..., None])[..., 0]
+    _, z = lax.scan(forward, z_0, (lu[1:], piv[1:], A_upper, RHS[1:]))
+    return jnp.concatenate([z_0[None], z])
+
+
+def _block_tridiagonal_back(Y, C_lower, z):
+    """Back substitution up the layers: the solution of `_block_tridiagonal_solve` from the `Y` and `z` of
+    `_block_tridiagonal_eliminate`."""
+
+    def back(x_next, blocks):
+        Y_r, z_r, C_lower_r = blocks
+        x_r = z_r - (Y_r @ (C_lower_r @ x_next[..., None]))[..., 0]
         return x_r, x_r
 
-    _, x = lax.scan(substitute, x_last, (W, z), reverse=True)
-    return jnp.moveaxis(jnp.concatenate([x, x_last[None]], axis=0), 0, -2)
+    _, x = lax.scan(back, z[-1], (Y, z[:-1], C_lower), reverse=True)
+    return jnp.concatenate([x, z[-1:]])

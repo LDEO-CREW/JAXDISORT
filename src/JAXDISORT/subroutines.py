@@ -790,7 +790,8 @@ def _legendre_p_all(n, x):
         P_next = ((2 * ell + 1) * x * P - ell * P_prev) / (ell + 1)
         return (P, P_next), P_next
 
-    _, P_rest = lax.scan(step, (P0, x), jnp.arange(1, n, dtype=_DTYPE))
+    # Unrolled: on a GPU each iteration of a loop launches its own kernels
+    _, P_rest = lax.scan(step, (P0, x), jnp.arange(1, n, dtype=_DTYPE), unroll=32)
     return jnp.concatenate([P0[None], x[None], P_rest], axis=0)
 
 

@@ -86,7 +86,9 @@ def test_block_Thomas(case):
     rng = np.random.default_rng(1)
     LHS = np.asarray(_dense_LHS(D, A_upper, C_lower))
     for RHS_kind, RHS_test in (("beam", RHS), ("random", jnp.asarray(rng.normal(size=RHS.shape)))):
-        x_Thomas = np.asarray(_block_tridiagonal_solve(D, A_upper, C_lower, RHS_test)).reshape(RHS.shape[0], -1)
+        x_Thomas = np.moveaxis(np.asarray(_block_tridiagonal_solve(  # Layers first
+            *(jnp.moveaxis(X, -3, 0) for X in (D, A_upper, C_lower)), jnp.moveaxis(RHS_test, -2, 0)
+        )), 0, -2).reshape(RHS.shape[0], -1)
         b = np.asarray(RHS_test).reshape(RHS.shape[0], -1)
         for m in range(LHS.shape[0]):
             x_dense = np.linalg.solve(LHS[m], b[m])
