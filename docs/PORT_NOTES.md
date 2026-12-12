@@ -7,8 +7,8 @@ arguments and measurements that support them, and its status, for later work on 
 
 | Stage | Content | Status |
 |---|---|---|
-| Stage 1, Part 1 (`main`) | Feature-for-feature float64 port; traceable by `jit`/`vmap`/`grad`; GPU | In progress (see Verification) |
-| Stage 1, Part 2 (branch `f32`) | float32 version, thresholds and tolerances re-tuned against Stamnes' FORTRAN DISORT (single precision, via pyDISORT), and the float64 study | After Part 1 |
+| Stage 1, Part 1 (`main`) | Feature-for-feature float64 port; traceable by `jit`/`vmap`/`grad`; GPU | Complete (2026-12-12, commit 75754f9; see Verification) |
+| Stage 1, Part 2 (branch `f32`) | float32 version, thresholds and tolerances re-tuned against Stamnes' FORTRAN DISORT (single precision, via pyDISORT), and the float64 study | Next, in a later session, on the user's go-ahead (see *Part 2 preparation*) |
 | Stage 2 | Retrieval-specific version: top-of-atmosphere radiances only, adaptive layer splitting and merging, the retrieval machinery | Most likely on Part 1, to be confirmed |
 
 ## Decisions (2026-12-12)
@@ -131,7 +131,13 @@ user chose plain block Thomas since such errors are far below what radiances nee
   (8 streams, 2 layers, IotS) a compiled call takes 0.31 ms, an eager call 16 ms, PythonicDISORT 2.2 ms.
   `pytest --jaxdisort-mode=bench` times every call of the suite, eager and compiled, against PythonicDISORT.
 - **GPU profile** (2026-12-12; JAX profiler traces of the retrieval configuration, kernel times attributed to
-  JAXDISORT's jitted functions; XLA cost and memory analyses):
+  JAXDISORT's jitted functions; XLA cost and memory analyses). Method: `jax.profiler.trace` records the GPU kernels
+  through CUPTI; in its `*.trace.json.gz`, each kernel event's `args.name` is the JAX name stack (e.g.
+  `jit(toa)/vmap(jit(_coeffs_kernel))/while/...`) and `args.hlo_op` the HLO instruction. XLA's command buffers (CUDA
+  graphs) hide these names unless `XLA_FLAGS=--xla_gpu_enable_command_buffer=` (8% slower, so for attribution only).
+  `jax.jit(f).lower(...).compile()` gives `cost_analysis()` (flops and bytes, without the cuSOLVER and cuBLAS calls)
+  and `memory_analysis()`; `XLA_FLAGS=--xla_dump_to=DIR --xla_dump_hlo_as_text` dumps the buffer assignment, whose
+  largest values locate the memory peak. On the CPU the same trace holds one event per XLA thunk.
   - One column (22 ms) was bound by kernel launches: 3954 kernels and 4905 device copies per call, the GPU busy less
     than half the time; the 1536-step Legendre recurrence of the NT corrections alone was 3087 kernels and 5 ms.
   - At batch 256 (240 ms, GPU 94% busy) batched small dense linear algebra dominated: block Thomas's LU and triangular
@@ -150,4 +156,59 @@ user chose plain block Thomas since such errors are far below what radiances nee
   113 / 67 at batch 1, 1046 / 252 at 32, 1223 / 268 at 128 (23 GB), forward 1264 at 256; 32 layers 69 / 38, 568 / 129,
   forward 634 at 256; 64 layers 39 / 25, 295 / 65, forward 313 at 128. Throughput scales as 1 / NLayers and saturates
   from batch 32 to 128; memory grows with batch x NLayers. The remaining ceiling is cuSOLVER's and cuBLAS's batched
-  small-matrix kernels (about 60% of the GPU time); float32 is Part 2.
+  small-matrix kernels (about half of the GPU time); float32 is Part 2.
+
+## Custom GPU kernels (possible future work)
+
+After the optimizations above, cuSOLVER's and cuBLAS's batched small-matrix kernels take about half of the GPU time
+at the retrieval configuration (batch 256: Jacobi `eigh` on 24 x 24 blocks 49 ms, block Thomas's LU and triangular
+solves on 48 x 48 blocks about 50 ms, of 192 ms), and layout transposes around these calls another 10%. The user has
+experience with Triton and would consider writing kernels specialized for these, provided they are standalone and can
+be swapped in and out. That is plausible:
+
+- **Routes** (JAX 0.12.1): Pallas with its Triton backend (`jax.experimental.pallas.triton`; installed;
+  `pallas_call` supports `vmap`); `jax-triton` (kernels in Triton's own language; a separate install); or a kernel
+  compiled outside JAX and called through XLA's FFI (`jax.ffi.ffi_call`, whose `vmap_method` handles batching). The
+  kernels must handle float64, and float32 for Part 2.
+- **Swap points**: block Thomas (`_block_tridiagonal_eliminate`, `_forward`, `_back` in `_solve_for_coeffs.py`; one
+  kernel per (column, mode) system could run all the layers, fusing the per-layer LU, the N + 1 right-hand-side solve
+  and the Schur update, which XLA now launches as about 20 kernels per layer), and the eigen step (`eigh` of the
+  24 x 24 symmetric matrices in `_gen_and_part_sols_kernel`, or the whole Cholesky route around it). The JAX
+  implementation stays the reference, the CPU path and the default; a switch (user-toggleable) selects the kernels.
+- **Derivatives**: block Thomas needs none for forward mode, since its `custom_jvp` rule calls the same three
+  functions for the tangents; reverse mode needs their transposes (substitutions with the transposed factors) or a
+  `custom_vjp`. A custom `eigh` needs the standard JVP rule (from its eigenpairs), about 10 lines.
+- **Expected gain** (an estimate, not measured): the per-layer LU moves about 0.3 GB at batch 256, 0.2 ms at the
+  A100's bandwidth against 1.9 ms measured; if the kernels approach such bounds, 20 to 35% of the time at large
+  batches, and more at batch 1, where launches dominate.
+
+## Part 2 preparation (float32 branch)
+
+Starts on the user's go-ahead, in a later session. Plan: `~/.claude/plans/` (the Stage 1 plan, Part 2 section).
+
+- **Branch** `f32` from `main` (75754f9 or later). x64 not enabled on import; `_DTYPE = jnp.float32`.
+- **Thresholds to re-tune** (all in `subroutines.py`, float64 values): `_SHORTCUT_THRESHOLD` 1e-8,
+  `_RESONANCE_THRESHOLD` 1e-8, `_IOTS_NEAR_SINGULAR` 0.01, `_IMS_TAYLOR_RADIUS` 1, `_MU_SNAP` 1e-8,
+  `_FOURIER_ERROR_FLOOR` 1e-8, `_EXPREL_SERIES_CUTOFF` 0.1 and `_EXPREL_SERIES_ORDER` 10 (truncation below 1e-19 at
+  the cutoff), `_OMEGA_WARNING` 1e-6, `_LEG_COEFF_WARNING` 0.95. Starting values come from Stamnes' DISORT (single
+  precision; via pyDISORT, see the plan); each departure from DISORT's is put to the user.
+- **Test tolerances to re-tune**: the unified 1e-11 consistency and identity checks of the ported tests (11, IotS,
+  NT, D, PS); the JAX tests (`JAX_reference_test.py` 1e-10 against PythonicDISORT; `JAX_autodiff_test.py` finite
+  differences with step 1e-6 and tolerance 1e-6, dot-product test 1e-9; `JAX_gpu_test.py` 1e-7;
+  `JAX_banded_solver_test.py` backward error within 10 epsilons, forward error 1e-10); `conftest.py`'s jit/vmap
+  comparison (1e-11 relative, 1e-14 absolute). The comparisons with Stamnes' DISORT (1e-3/1e-2) stay.
+- **Check first** (accuracy against the 1% intensity yardstick):
+  - the Cholesky eigen route: Stamnes, Tsay & Nakajima (1988) found it less accurate than Stamnes-Swanson in single
+    precision; DISORT itself solves its eigenproblem (`ASYMTX`) in double precision. Whether the eigen step stays
+    float64 is the user's call;
+  - block Thomas: near conservative scattering its mode-0 error reached about 1e4 machine epsilons in float64
+    (1.1e-12); the same amplification gives about 6e-4 in float32. Measure it against DISORT; one step of iterative
+    refinement or a pivoted block LU are the known fixes (user's call);
+  - cuSOLVER's Jacobi eigensolver in float32 on the GPU (in float64 it made GPU radiances differ from the CPU's by
+    up to 7e-10).
+- **float64 study** (both branches): FP64:FP32 rates of the hardware (A100 against A40-class GPUs, from NVIDIA's
+  datasheets); what x64 changes inside JAX; measured throughput and memory (`bench/columns.py`, GPU profiles as in
+  *Verification*); float32 radiances and Jacobians against float64 at the retrieval configuration.
+- **Process**: the user's code guidelines (`~/.claude/CLAUDE.md`, "How I want code written"); optimizations and
+  precision trade-offs are listed with measured gains and output changes for the user to pick; ask when uncertain.
+
