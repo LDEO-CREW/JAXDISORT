@@ -35,10 +35,7 @@ def _asso_leg_recurrence_coeffs(NFourier, NLeg):
     )
     # Factors of the first step of the recurrence
     first_step = np.sqrt(2 * ms_all + 1) * (ms_all + 1 < NLeg)
-    outputs = (c1[:, :, None], c2[:, :, None], diag_factors[:, None], first_step[:, None])
-    for array in outputs:
-        array.setflags(write=False)
-    return outputs
+    return c1[:, :, None], c2[:, :, None], diag_factors[:, None], first_step[:, None]
 
 
 def _asso_leg_table_by_offset(x, NFourier, NLeg):
@@ -75,7 +72,7 @@ def _asso_leg_table_by_offset(x, NFourier, NLeg):
 def _solve_for_gen_and_part_sols(
     NFourier,                    # Number of intensity Fourier modes
     scaled_omega_arr,            # Delta-scaled single-scattering albedos
-    N, NQuad, NLeg,              # Number of 1) upper 2) both hemispheres quadrature nodes; 3) phase function Legendre coefficients
+    N, NLeg,                     # Number of 1) upper hemisphere quadrature nodes; 2) phase function Legendre coefficients
     NLayers,                     # Number of layers
     weighted_scaled_Leg_coeffs,  # Weighted and delta-scaled Legendre coefficients
     mu0, I0_div_4pi,             # Primary properties of the direct beam
@@ -104,7 +101,6 @@ def _solve_for_gen_and_part_sols(
     | `NFourier`                     | scalar                             |
     | `scaled_omega_arr`             | `NLayers`                          |
     | `N`                            | scalar                             |
-    | `NQuad`                        | scalar                             |
     | `NLeg`                         | scalar                             |
     | `NLayers`                      | scalar                             |
     | `weighted_scaled_Leg_coeffs`   | `NLayers x NLeg`                   |

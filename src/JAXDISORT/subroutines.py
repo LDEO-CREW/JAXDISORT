@@ -627,15 +627,10 @@ def Planck(T, WVNM):
     """
     T = np.atleast_1d(T)
     not_zeros_ind = T != 0
-
     results = np.zeros(T.size)
-    if np.sum(not_zeros_ind) > 0:
-        results[~not_zeros_ind] = 0
-
-        # Coded in this way to prevent overflow
-        expterm = np.exp(-100 * sc.constants.h * sc.constants.c * WVNM / (sc.constants.k * T[not_zeros_ind]))
-        results[not_zeros_ind] = (2e8 * sc.constants.h * sc.constants.c**2 * WVNM**3 * expterm) / (1 - expterm)
-
+    # Coded in this way to prevent overflow
+    expterm = np.exp(-100 * sc.constants.h * sc.constants.c * WVNM / (sc.constants.k * T[not_zeros_ind]))
+    results[not_zeros_ind] = (2e8 * sc.constants.h * sc.constants.c**2 * WVNM**3 * expterm) / (1 - expterm)
     return np.squeeze(results)[()]
 
 
@@ -759,6 +754,13 @@ def _is_concrete(*xs):
     """Whether no leaf of ``xs`` is traced, i.e. whether their values are known. Inside ``jax.jit``, ``jax.vmap`` and
     ``jax.grad`` the inputs are traced: the checks and value-dependent shortcuts of the solver then do not apply."""
     return not any(isinstance(leaf, jax.core.Tracer) for leaf in jax.tree_util.tree_leaves(xs))
+
+
+
+def _atleast_1d(x):
+    """``numpy.atleast_1d`` where ``x`` is not traced, so that it can be checked and passed to NumPy BC and BDRF
+    functions, else ``jax.numpy.atleast_1d``."""
+    return np.atleast_1d(np.asarray(x)) if _is_concrete(x) else jnp.atleast_1d(x)
 
 
 

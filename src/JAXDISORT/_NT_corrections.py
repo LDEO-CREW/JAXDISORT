@@ -1,5 +1,5 @@
 from JAXDISORT import subroutines
-from JAXDISORT.subroutines import _is_concrete, _legendre_p_all, exprel, _IMS_TAYLOR_RADIUS
+from JAXDISORT.subroutines import _is_concrete, _atleast_1d, _legendre_p_all, exprel, _IMS_TAYLOR_RADIUS
 
 import numpy as np
 import jax
@@ -21,8 +21,7 @@ def _NT_corrections(
     Leg_coeffs_all,                     # All available unweighted phase function Legendre coefficients
     NLeg, NLeg_all,                     # Number of phase function Legendre coefficients 1) used by the solver; 2) available
     NLayers,                            # Number of layers
-    is_atmos_multilayered,              # Is the atmosphere multilayered?
-    mu_arr_pos, M_inv,                  # 1) Upper hemisphere quadrature nodes (cosine polar angles); 2) 1 / `mu_arr_pos`
+    mu_arr_pos,                         # Upper hemisphere quadrature nodes (cosine polar angles)
     scale_tau,                          # Delta-scale factor for tau
     scaled_tau_arr_with_0,              # Delta-scaled lower boundary of layers with 0 inserted in front
     process_tau,                        # Checks `tau` and `tau_derivative_order`; gives the layer index and delta-scaled `tau`
@@ -62,9 +61,7 @@ def _NT_corrections(
     | `NLeg`                         | scalar                   |
     | `NLeg_all`                     | scalar                   |
     | `NLayers`                      | scalar                   |
-    | `is_atmos_multilayered`        | boolean                  |
     | `mu_arr_pos`                   | `NQuad/2`                |
-    | `M_inv`                        | `NQuad/2`                |
     | `scale_tau`                    | `NLayers`                |
     | `scaled_tau_arr_with_0`        | `NLayers + 1`            |
     | `process_tau`                  | function                 |
@@ -190,12 +187,9 @@ def _NT_corrections(
                 NT_corrections = jnp.where((mu > 0)[:, None, None], both[: mu.size], both[mu.size :])
             NT_corrections = jnp.squeeze(NT_corrections)[()]
 
-            # The corrected intensity
-            if return_Fourier_error:
-                u_star_val, Fourier_error = u_star(mu, tau, phi, tau_derivative_order, True)
-                return u_star_val + NT_corrections, Fourier_error
-            else:
-                return u_star(mu, tau, phi, tau_derivative_order) + NT_corrections
+            # The corrected intensity, with the Fourier error of `u_star` if requested
+            u_star_out = u_star(mu, tau, phi, tau_derivative_order, return_Fourier_error)
+            return (u_star_out[0] + NT_corrections, u_star_out[1]) if return_Fourier_error else u_star_out + NT_corrections
 
     else:
 
@@ -207,12 +201,9 @@ def _NT_corrections(
             phi = _atleast_1d(phi)  # NumPy where not traced: the BC and BDRF functions may be NumPy
             NT_corrections = jnp.squeeze(_NT_corrections_at(mu_arr_pos, mu_arr_pos, tau, phi, tau_derivative_order))
 
-            # The corrected intensity
-            if return_Fourier_error:
-                u_star_val, Fourier_error = u_star(tau, phi, tau_derivative_order, True)
-                return u_star_val + NT_corrections, Fourier_error
-            else:
-                return u_star(tau, phi, tau_derivative_order) + NT_corrections
+            # The corrected intensity, with the Fourier error of `u_star` if requested
+            u_star_out = u_star(tau, phi, tau_derivative_order, return_Fourier_error)
+            return (u_star_out[0] + NT_corrections, u_star_out[1]) if return_Fourier_error else u_star_out + NT_corrections
 
     # `u_corrected` wraps `u_star`, so it needs its own copy of the attribute
     # that `_assemble_intensity_and_fluxes` attaches to `u_star`
@@ -220,11 +211,6 @@ def _NT_corrections(
     u_corrected.__doc__ = u_star.__doc__
 
     return u_corrected
-
-
-def _atleast_1d(x):
-    """`numpy.atleast_1d` where `x` is not traced (so that it can be checked), else `jax.numpy.atleast_1d`."""
-    return np.atleast_1d(np.asarray(x)) if _is_concrete(x) else jnp.atleast_1d(x)
 
 
 @partial(jax.jit, static_argnames=("tau_derivative_order", "IMS_cor", "NLayers", "NLeg_all"))
@@ -279,7 +265,7 @@ def _NT_corrections_kernel(static, mu_pos, abs_mu_neg, tau, l, scaled_tau, phi, 
 
     # IMS correction for the intensity (see section 3.7.2); it applies only to downward directions. The series of every
     # layer boundary are evaluated, of which each evaluation point uses those of the boundaries of its layer.
-    if IMS_cor and Nmu_pos < Nmu:
+    if IMS_cor:
         IMS_series = static["IMS_Leg_coeffs"] @ P[:, Nmu_pos * Nphi :]
         NT_corrections = NT_corrections.at[Nmu_pos:, :, :].add(-_IMS_correction(
             abs_mu_neg,
@@ -463,8 +449,6 @@ def _TMS_correction(
         solutions.append(sol_neg)
     # --------------------------------------------------------------------------------------------------------------------------
 
-    if len(solutions) == 1:
-        return solutions[0]
     if len(solutions) == 0:
         return jnp.zeros((0, l.size, mathscr_B_series.shape[-1]))
     return jnp.concatenate(solutions, axis=0)

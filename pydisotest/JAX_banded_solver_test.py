@@ -42,7 +42,7 @@ def disort_blocks(NLayers, NQuad, thickness_range, omega_max, BDRF, g_range=(0.6
     g = rng.uniform(*g_range, NLayers)
     weighted_Leg_coeffs = g[:, None] ** np.arange(NQuad) * (2 * np.arange(NQuad) + 1)
     G, K, B, _, _, _ = _solve_for_gen_and_part_sols(
-        NFourier, omega_arr, N, NQuad, NQuad, NLayers, weighted_Leg_coeffs, mu0, 1 / (4 * pi), True,
+        NFourier, omega_arr, N, NQuad, NLayers, weighted_Leg_coeffs, mu0, 1 / (4 * pi), True,
         np.full(NLayers, mu0), False,
     )
     mu_arr_pos = Gauss_Legendre_quad(N)[0]

@@ -3,6 +3,7 @@ from JAXDISORT.subroutines import (
     _poly_tau_derivative,
     _Fourier_error,
     _is_concrete,
+    _atleast_1d,
     compute_BC_Fourier_modes,
     compute_BDRF_Fourier_modes,
 )
@@ -126,7 +127,7 @@ def _assemble_intensity_and_fluxes(
     G_collect, K_collect, B_collect, G_inv_collect_0, asso_leg_table, omega_times_Leg = _solve_for_gen_and_part_sols(
         NFourier,
         scaled_omega_arr,
-        N, NQuad, NLeg,
+        N, NLeg,
         NLayers,
         weighted_scaled_Leg_coeffs,
         mu0, I0_div_4pi,
@@ -378,7 +379,7 @@ def _assemble_intensity_and_fluxes(
             G_collect, K_collect, B_collect, C_collect, mathscr_v_coeffs,
             scaled_tau_arr_with_0, scaled_tau_refs, scale_tau,
             mu_arr_pos, W, mu_arr_pos_times_W,
-            N, NQuad, NLeg, Nscoeffs,
+            N, NLeg, Nscoeffs,
             NFourier, NLayers, NBDRF,
             BDRF, Nphi_BDRF,
             mu0, I0_div_4pi, phi0,
@@ -405,11 +406,6 @@ def _assemble_intensity_and_fluxes(
         return flux_up, flux_down, u0
     else:
         return flux_up, flux_down, u0, u
-
-
-def _atleast_1d(x):
-    """`numpy.atleast_1d` where `x` is not traced (so that `process_tau` can check it), else `jax.numpy.atleast_1d`."""
-    return np.atleast_1d(np.asarray(x)) if _is_concrete(x) else jnp.atleast_1d(x)
 
 
 @partial(jax.jit, static_argnames=("tau_derivative_order", "Nm", "nodes", "Nscoeffs"))

@@ -62,8 +62,9 @@ Inside `jax.jit`, `jax.vmap` and the derivatives the inputs are traced, so:
 * The eigenproblem of each Fourier mode and layer is symmetrized and solved through a Cholesky decomposition and `eigh`
   (Stamnes, Tsay & Nakajima 1988), whose derivative JAX supports, instead of the nonsymmetric `eig`.
 * For `NLayers >= use_banded_solver_NLayers`, the boundary-condition system is solved by block Thomas over the layers
-  instead of LAPACK's banded LU (`dgbsv`), which JAX does not have. It is backward stable; in the Fourier mode 0 of nearly
-  conservative scattering it is up to about 100 times less accurate than `dgbsv` (errors at worst about 1e-12).
+  instead of LAPACK's banded LU (`dgbsv`), which JAX does not have; any threshold is accepted (PythonicDISORT requires
+  at least 3). It is backward stable; in the Fourier mode 0 of nearly conservative scattering it is up to about 100
+  times less accurate than `dgbsv` (errors at worst about 1e-12).
 * Particular solutions of the direct beam which are resonant (`-1/mu0` within 1e-8 of an eigenvalue, e.g. `mu0` at a
   quadrature node) use a pseudo-inverse in the eigenbasis instead of an SVD pseudo-inverse.
 * The `cache_asso_leg` argument is removed (it never changed the results).

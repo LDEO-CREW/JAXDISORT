@@ -3,6 +3,7 @@ from JAXDISORT.subroutines import (
     _Fourier_error,
     _snap_mu,
     _is_concrete,
+    _atleast_1d,
     _IOTS_NEAR_SINGULAR,
     compute_BC_Fourier_modes,
     compute_BDRF_Fourier_modes,
@@ -20,14 +21,7 @@ def _poly_particular_solution(Ncoeffs, coeffs, mu, tau):
     """Particular solution along the cosines `mu` (Nmu,), at each of `tau` (Ntau,), for a source function which is
     a polynomial in tau with the coefficients `coeffs` (Ntau, Nmu, Ncoeffs): the sum over k of mu^k times the
     k-th derivative of the polynomial. Returns an array of shape (Ntau, Nmu). Taking the power is safe since mu < 1."""
-    if Ncoeffs == 1:
-        return coeffs[:, :, 0]
-
-    if Ncoeffs == 2:
-        return coeffs[:, :, 0] + coeffs[:, :, 1] * (tau[:, None] + mu[None, :])
-
-    else:  # General case, Ncoeffs >= 3 (also works for Ncoeffs = 1 or 2; the unrolled cases are for speed)
-        return sum(mu**k * _poly_tau_derivative(Ncoeffs, coeffs, tau, k) for k in range(Ncoeffs))
+    return sum(mu**k * _poly_tau_derivative(Ncoeffs, coeffs, tau, k) for k in range(Ncoeffs))
 
 
 def _build_IotS(
@@ -46,7 +40,7 @@ def _build_IotS(
     scale_tau,                          # Delta-scale factor for tau
     mu_arr_pos, W,                      # Upper hemisphere quadrature nodes and weights
     mu_arr_pos_times_W,                 # Their product
-    N, NQuad, NLeg, Nscoeffs,           # Number of 1) upper 2) both hemispheres quadrature nodes; 3) phase function 4) isotropic source coefficients
+    N, NLeg, Nscoeffs,                  # Number of 1) upper hemisphere quadrature nodes; 2) phase function 3) isotropic source coefficients
     NFourier, NLayers, NBDRF,           # Number of 1) intensity Fourier modes; 2) layers; 3) BDRF Fourier modes
     BDRF,                               # BDRF Fourier modes (list) or BDRF (function)
     Nphi_BDRF,                          # Number of quadrature nodes for the Fourier modes of a BDRF function
@@ -180,7 +174,7 @@ def _build_IotS(
         return _hemisphere_modes_kernel(
             precomputed, jnp.asarray(mu), l, t, _boundary_modes(upward, Nm, b_at_mu, BDRF_at_mu),
             upward=upward, tau_derivative_order=tau_derivative_order, Nm=Nm, Nm_src=Nm_src,
-            N=N, NLeg=NLeg, NLayers=NLayers, Nscoeffs=Nscoeffs,
+            NLeg=NLeg, NLayers=NLayers, Nscoeffs=Nscoeffs,
         )
 
     def _um(mu, l, scaled_tau, tau_derivative_order, Nm, Nm_BDRF):
@@ -266,11 +260,6 @@ def _build_IotS(
     return u0, u
 
 
-def _atleast_1d(x):
-    """`numpy.atleast_1d` where `x` is not traced (so that it can be checked), else `jax.numpy.atleast_1d`."""
-    return np.atleast_1d(np.asarray(x)) if _is_concrete(x) else jnp.atleast_1d(x)
-
-
 def _segment_integrals(coeffs, rate, exp_start, exp_end, path, attenuation, mu):
     """Integral over path segments of the exponential terms of the source function, attenuated along the path
     to the end of each segment. The integral of each exponential is
@@ -307,10 +296,10 @@ def _segment_integrals(coeffs, rate, exp_start, exp_end, path, attenuation, mu):
 
 @partial(
     jax.jit,
-    static_argnames=("upward", "tau_derivative_order", "Nm", "Nm_src", "N", "NLeg", "NLayers", "Nscoeffs"),
+    static_argnames=("upward", "tau_derivative_order", "Nm", "Nm_src", "NLeg", "NLayers", "Nscoeffs"),
 )
 def _hemisphere_modes_kernel(
-    precomputed, mu, l, t, boundary_modes, *, upward, tau_derivative_order, Nm, Nm_src, N, NLeg, NLayers, Nscoeffs,
+    precomputed, mu, l, t, boundary_modes, *, upward, tau_derivative_order, Nm, Nm_src, NLeg, NLayers, Nscoeffs,
 ):
     """The computation of `_hemisphere_modes` (in `_build_IotS`), given the `precomputed` arrays of `_build_IotS` and
     the Fourier modes `boundary_modes` (Nm, Nmu) of the intensity which enters the atmosphere along `mu`."""

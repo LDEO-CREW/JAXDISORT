@@ -129,10 +129,8 @@ def _assemble_blocks(
     # Just for this part, refer to section 3.3.2 of the Comprehensive Documentation
     # --------------------------------------------------------------------------------------------------------------------------
     NBDRF_solved = min(NFourier, NBDRF)
-    R = jnp.zeros((NFourier, N, N))
-    if NBDRF_solved > 0:
-        mathscr_D_neg = (1 + (np.arange(NBDRF_solved) == 0))[:, None, None] * BDRF_at_nodes
-        R = R.at[:NBDRF_solved].set(mathscr_D_neg * mu_arr_pos_times_W[None, None, :])
+    mathscr_D_neg = (1 + (np.arange(NBDRF_solved) == 0))[:, None, None] * BDRF_at_nodes
+    R = jnp.zeros((NFourier, N, N)).at[:NBDRF_solved].set(mathscr_D_neg * mu_arr_pos_times_W[None, None, :])
     # --------------------------------------------------------------------------------------------------------------------------
 
     # Assemble RHS
@@ -151,18 +149,14 @@ def _assemble_blocks(
         RHS_top = RHS_top.at[0].add(-mathscr_v_top[0, N:])
         RHS_middle = RHS_middle.at[0].add(mathscr_v_top[1:, :] - mathscr_v_bottom[:-1, :])
         # Bottom boundary
-        RHS_bottom = RHS_bottom.at[0].add(-mathscr_v_bottom[-1, :N])
-        if NBDRF_solved > 0:
-            RHS_bottom = RHS_bottom.at[0].add(R[0] @ mathscr_v_bottom[-1, N:])
+        RHS_bottom = RHS_bottom.at[0].add(-mathscr_v_bottom[-1, :N] + R[0] @ mathscr_v_bottom[-1, N:])
 
     if there_is_beam_source:
         # Top boundary
         RHS_top = RHS_top - B_collect[:, 0, N:]
         RHS_middle = RHS_middle + (B_collect[:, 1:, :] - B_collect[:, :-1, :]) * beam_arr_with_0[1:-1, None]
         # Bottom boundary; `reflected_beam` times the BDRF is `mathscr_X_pos` times the transmittance of the beam
-        BDRF_at_mu0_solved = jnp.zeros((NFourier, N))
-        if NBDRF_solved > 0:
-            BDRF_at_mu0_solved = BDRF_at_mu0_solved.at[:NBDRF_solved].set(BDRF_at_mu0[:NBDRF_solved, :, 0])
+        BDRF_at_mu0_solved = jnp.zeros((NFourier, N)).at[:NBDRF_solved].set(BDRF_at_mu0[:NBDRF_solved, :, 0])
         RHS_bottom = RHS_bottom + reflected_beam * BDRF_at_mu0_solved + (
             (R @ B_collect[:, -1, N:, None])[:, :, 0] - B_collect[:, -1, :N]
         ) * beam_arr_with_0[-1]

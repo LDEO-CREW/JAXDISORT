@@ -247,14 +247,6 @@ def jaxdisort(
     f_arr = jnp.atleast_1d(jnp.asarray(f_arr, dtype=_DTYPE))
     s_poly_coeffs = jnp.atleast_2d(jnp.asarray(s_poly_coeffs, dtype=_DTYPE))
     radii_arr = jnp.atleast_1d(jnp.asarray(radii_arr, dtype=_DTYPE))
-    # Which inputs are known; the checks and the value-dependent shortcuts apply only to them
-    known = {
-        name: _is_concrete(value) for name, value in dict(
-            tau_arr=tau_arr, omega_arr=omega_arr, Leg_coeffs_all=Leg_coeffs_all, f_arr=f_arr,
-            s_poly_coeffs=s_poly_coeffs, radii_arr=radii_arr, mu0=mu0, I0=I0, phi0=phi0,
-        ).items()
-    }
-    value = lambda x: np.asarray(x)  # The value of a known input
     # --------------------------------------------------------------------------------------------------------------------------
 
     # Setup
@@ -265,7 +257,7 @@ def jaxdisort(
         NFourier = 1 # We only need to solve for the 0th Fourier mode to compute the flux
     elif NFourier is None:
         NFourier = NLeg
-    if known["s_poly_coeffs"] and np.all(value(s_poly_coeffs) == 0):
+    if _is_concrete(s_poly_coeffs) and np.all(np.asarray(s_poly_coeffs) == 0):
         Nscoeffs = 0
     else:
         Nscoeffs = np.shape(s_poly_coeffs)[1]
@@ -277,18 +269,17 @@ def jaxdisort(
     NLeg_all = np.shape(Leg_coeffs_all)[1]
     N = NQuad // 2
     # A traced `I0` is taken to be a beam
-    there_is_beam_source = bool(value(I0) > 0) if known["I0"] else True
+    there_is_beam_source = bool(np.asarray(I0) > 0) if _is_concrete(I0) else True
     there_is_iso_source = Nscoeffs > 0
-    is_atmos_multilayered = NLayers > 1
     # --------------------------------------------------------------------------------------------------------------------------
 
     # Input checks (refer to section 1 of the Comprehensive Documentation)
     # --------------------------------------------------------------------------------------------------------------------------
     # Layer thicknesses must be positive, hence also optical depths
-    if known["tau_arr"] and not np.all(value(thickness_arr) > 0):
+    if _is_concrete(tau_arr) and not np.all(np.asarray(thickness_arr) > 0):
         raise ValueError("Layer thicknesses cannot be non-positive (`tau_arr` must be positive and increasing).")
     # Single-scattering albedo must be between 0 and 1, excluding 1
-    if known["omega_arr"] and not (np.all(value(omega_arr) >= 0) and np.all(value(omega_arr) < 1)):
+    if _is_concrete(omega_arr) and not (np.all(np.asarray(omega_arr) >= 0) and np.all(np.asarray(omega_arr) < 1)):
         raise ValueError("Single-scattering albedo must be between 0 and 1, excluding 1.")
     # There must be a positive number of Legendre coefficients each with magnitude <= 1
     # The user must supply at least as many phase function Legendre coefficients as intended for use
@@ -301,16 +292,16 @@ def jaxdisort(
         raise ValueError("The zeroth dimension of the shape of `Leg_coeffs_all` does not match the number of layers which is deduced from the length of `tau_arr`.")
     if not omega_arr.size == NLayers:
         raise ValueError("The zeroth dimension of the shape of `omega_arr` does not match the number of layers which is deduced from the length of `tau_arr`.")
-    if (not known["f_arr"] or np.any(value(f_arr) != 0)) and not f_arr.size == NLayers:
+    if (not _is_concrete(f_arr) or np.any(np.asarray(f_arr) != 0)) and not f_arr.size == NLayers:
         raise ValueError("The length of `f_arr` does not match the number of layers which is deduced from the length of `tau_arr`.")
     if there_is_iso_source and not np.shape(s_poly_coeffs)[0] == NLayers:
         raise ValueError("The zeroth dimension of the shape of `s_poly_coeffs` does not match the number of layers which is deduced from the length of `tau_arr`.")
     # Value checks on the phase function Legendre coefficients
-    if known["omega_arr"] and known["Leg_coeffs_all"]:
-        if not np.all(value(omega_arr) * value(Leg_coeffs_all)[:, 0] == value(omega_arr)):
+    if _is_concrete(omega_arr, Leg_coeffs_all):
+        if not np.all(np.asarray(omega_arr) * np.asarray(Leg_coeffs_all)[:, 0] == np.asarray(omega_arr)):
             warnings.warn("The zeroth index phase function Legendre coefficient must be, and has been corrected to, 1.")
             Leg_coeffs_all = Leg_coeffs_all.at[:, 0].set(1)
-        if not (np.all(-1 < value(Leg_coeffs_all)[:, 1:]) and np.all(value(Leg_coeffs_all)[:, 1:] < 1)):
+        if not (np.all(-1 < np.asarray(Leg_coeffs_all)[:, 1:]) and np.all(np.asarray(Leg_coeffs_all)[:, 1:] < 1)):
             raise ValueError("The phase function Legendre coefficients must all be between -1 and 1 exclusive (only the zeroth coefficient can equal 1).")
     else:
         Leg_coeffs_all = Leg_coeffs_all.at[:, 0].set(1)  # The zeroth coefficient must be 1
@@ -329,13 +320,13 @@ def jaxdisort(
     if not NLeg <= NQuad:
         raise ValueError("There should be more streams than the number of phase function Legendre coefficients used.")
     # We require principal angles and a downward incident beam
-    if known["I0"] and not value(I0) >= 0:
+    if _is_concrete(I0) and not np.asarray(I0) >= 0:
         raise ValueError("The intensity of the incident beam cannot be negative.")
-    if there_is_beam_source and known["mu0"]:
-        if not (0 < value(mu0) and value(mu0) <= 1):
+    if there_is_beam_source and _is_concrete(mu0):
+        if not (0 < np.asarray(mu0) and np.asarray(mu0) <= 1):
             raise ValueError("The cosine of the polar angle of the incident beam must be between 0 and 1, excluding 0.")
     # `phi0` is also the azimuthal angle about which the BCs are even, so it is checked even without a beam
-    if known["phi0"] and not (0 <= value(phi0) and value(phi0) < 2 * pi):
+    if _is_concrete(phi0) and not (0 <= np.asarray(phi0) and np.asarray(phi0) < 2 * pi):
         raise ValueError("Provide the principal azimuthal angle `phi0` (must be between 0 and 2pi, excluding 2pi).")
     # The BCs are floats or functions; the Fourier modes of a function are computed by quadrature
     if not (callable(b_pos) or np.ndim(b_pos) == 0):
@@ -347,18 +338,15 @@ def jaxdisort(
     if callable(b_neg) and not Nphi_bneg > 0:
         raise ValueError("The number of quadrature nodes `Nphi_bneg` must be positive.")
     # The fractional scattering must be between 0 and 1, excluding 1
-    if known["f_arr"] and not (np.all(0 <= value(f_arr)) and np.all(value(f_arr) < 1)):
+    if _is_concrete(f_arr) and not (np.all(0 <= np.asarray(f_arr)) and np.all(np.asarray(f_arr) < 1)):
         raise ValueError("The fractional scattering must be between 0 and 1, excluding 1.")
-    # The minimum threshold is 3 else the matrix will not be banded
-    if not use_banded_solver_NLayers >= 3:
-        raise ValueError("The minimum threshold `use_banded_solver_NLayers` is 3, else the matrix will not be banded.")
     # The radii of the layer boundaries must be positive and decrease from the top boundary to the bottom boundary
     Nradii = np.shape(radii_arr)[0]
     apply_PS_correction = (Nradii > 0)
     if apply_PS_correction:
         if not Nradii == NLayers + 1:
             raise ValueError("`radii_arr` must have one radius for each layer boundary, i.e. one more than the number of layers.")
-        if known["radii_arr"] and not (np.all(np.diff(value(radii_arr)) < 0) and value(radii_arr)[-1] > 0):
+        if _is_concrete(radii_arr) and not (np.all(np.diff(np.asarray(radii_arr)) < 0) and np.asarray(radii_arr)[-1] > 0):
             raise ValueError("The radii of the layer boundaries must be positive and strictly decreasing (top to bottom).")
     # The BDRF is a list of Fourier modes or a function, whose Fourier modes are computed by quadrature
     BDRF_is_function = callable(BDRF)
@@ -386,7 +374,7 @@ def jaxdisort(
     # Delta-M scaling; there is no scaling if f = 0
     # Refer to sections 1.3 and 3.3 of the Comprehensive Documentation
     # --------------------------------------------------------------------------------------------------------------------------
-    if not known["f_arr"] or np.any(value(f_arr) > 0):
+    if not _is_concrete(f_arr) or np.any(np.asarray(f_arr) > 0):
 
         scale_tau = 1 - omega_arr * f_arr
         scaled_thickness_arr = scale_tau * thickness_arr
@@ -413,11 +401,11 @@ def jaxdisort(
     # Enforce Kirchhoff's Law of Thermal Radiation: absorptivity equals emissivity
     scaled_s_poly_coeffs = scaled_s_poly_coeffs * (1 - omega_arr)[:, None]
 
-    if _is_concrete(scaled_omega_arr) and np.any(value(scaled_omega_arr) > 1 - _OMEGA_WARNING):
+    if _is_concrete(scaled_omega_arr) and np.any(np.asarray(scaled_omega_arr) > 1 - _OMEGA_WARNING):
         warnings.warn("Some delta-scaled single-scattering albedos are very close to 1 which may cause numerical instability.")
     if _is_concrete(scaled_Leg_coeffs) and (
-        np.any(-_LEG_COEFF_WARNING > value(scaled_Leg_coeffs)[:, 1:])
-        or np.any(value(scaled_Leg_coeffs)[:, 1:] > _LEG_COEFF_WARNING)
+        np.any(-_LEG_COEFF_WARNING > np.asarray(scaled_Leg_coeffs)[:, 1:])
+        or np.any(np.asarray(scaled_Leg_coeffs)[:, 1:] > _LEG_COEFF_WARNING)
     ):
         warnings.warn("Some delta-scaled phase function Legendre coefficients have a magnitude that is very close to 1" +
         " (this excludes the zeroth index coefficient which must be 1) which may cause numerical instability.")
@@ -428,13 +416,13 @@ def jaxdisort(
     # Input checks, layer indices and delta-scaled `tau` of the evaluation points of the output functions; nothing is
     # cached between calls, so that the output functions hold no mutable state and may be called from several threads at once
     # --------------------------------------------------------------------------------------------------------------------------
-    is_delta_scaled = not _is_concrete(scale_tau) or np.any(value(scale_tau) != 1)
+    is_delta_scaled = not _is_concrete(scale_tau) or np.any(np.asarray(scale_tau) != 1)
 
     def _process_tau(tau, tau_derivative_order):
         """Checks the `tau` and `tau_derivative_order` of an output function, where `tau` is not traced;
         returns the layer indices and delta-scaled `tau` for the evaluation grid `tau`.
         """
-        if _is_concrete(tau, tau_arr) and not (np.all(value(tau) >= 0) and np.all(value(tau) <= value(tau_arr)[-1])):
+        if _is_concrete(tau, tau_arr) and not (np.all(np.asarray(tau) >= 0) and np.all(np.asarray(tau) <= np.asarray(tau_arr)[-1])):
             raise ValueError("tau input outside the tau range specified for the atmosphere (check `tau_arr`).")
         if tau_derivative_order is True or tau_derivative_order not in (-1, 0, 1):
             raise ValueError("`tau_derivative_order` must be -1 (antiderivative), 0 or 1 (derivative).")
@@ -511,8 +499,7 @@ def jaxdisort(
         Leg_coeffs_all,
         NLeg, NLeg_all,
         NLayers,
-        is_atmos_multilayered,
-        mu_arr_pos, M_inv,
+        mu_arr_pos,
         scale_tau,
         scaled_tau_arr_with_0,
         _process_tau,

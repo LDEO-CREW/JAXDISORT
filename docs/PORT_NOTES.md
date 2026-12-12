@@ -86,7 +86,7 @@ user chose plain block Thomas since such errors are far below what radiances nee
   shapes are replaced by masks with the same results.
 - Inside `jax.jit` every `jax.numpy` operation is staged, even on NumPy constants, so its result is a tracer.
   The user's BC and BDRF functions, which may be NumPy functions, must therefore only receive values that were kept as
-  NumPy arrays: concrete evaluation points stay NumPy (`_atleast_1d` in each module) for that reason.
+  NumPy arrays: concrete evaluation points stay NumPy (`subroutines._atleast_1d`) for that reason.
 - Gradients are kept finite where a branch is not taken (`where` with safe arguments): the no-scattering shortcut, the
   resonant pairs (their matrices are replaced by the identity before the regular solve), the near-singular integrals
   of IotS and NT (`exprel`, Taylor series), square roots at 0 (`_safe_sqrt`) and powers of 0 (`_int_powers`).
