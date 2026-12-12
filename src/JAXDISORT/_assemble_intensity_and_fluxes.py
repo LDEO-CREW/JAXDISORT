@@ -285,7 +285,7 @@ def _assemble_intensity_and_fluxes(
         i.e. to return the tuple `(intensity, error)`.
         """
         tau = _atleast_1d(tau)
-        phi = jnp.atleast_1d(phi)
+        phi = _atleast_1d(phi)  # NumPy where not traced: the BC and BDRF functions may be NumPy
         l, scaled_tau = process_tau(tau, tau_derivative_order)
         um = _um_at_nodes(l, scaled_tau, tau_derivative_order, NFourier, (0, NQuad))
         cosines = jnp.cos(np.arange(NFourier)[:, None] * (phi0 - phi)[None, :])

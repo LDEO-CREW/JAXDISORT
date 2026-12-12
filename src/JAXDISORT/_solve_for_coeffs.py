@@ -99,6 +99,22 @@ def _coeffs_kernel(
     | `mathscr_v_top`     | `NLayers x NQuad`            | Particular solution for isotropic internal sources at the top of each layer
     | `mathscr_v_bottom`  | `NLayers x NQuad`            | Same but at the bottom of each layer
     """
+    D, A_upper, C_lower, RHS = _assemble_blocks(
+        G_collect, K_collect, B_collect, mathscr_v_coeffs, scaled_tau_arr_with_0, BDRF_at_nodes, BDRF_at_mu0,
+        reflected_beam, beam_arr_with_0, b_pos_at_nodes, b_neg_at_nodes,
+        NFourier=NFourier, N=N, Nscoeffs=Nscoeffs, NLayers=NLayers, NBDRF=NBDRF,
+    )
+    if use_banded_solver:
+        return _block_tridiagonal_solve(D, A_upper, C_lower, RHS)
+    # Dense LHS assembled from the blocks, one batched solve for all Fourier modes
+    return jnp.linalg.solve(_dense_LHS(D, A_upper, C_lower), RHS.reshape(NFourier, -1, 1)).reshape(RHS.shape)
+
+
+def _assemble_blocks(
+    G_collect, K_collect, B_collect, mathscr_v_coeffs, scaled_tau_arr_with_0, BDRF_at_nodes, BDRF_at_mu0,
+    reflected_beam, beam_arr_with_0, b_pos_at_nodes, b_neg_at_nodes, *, NFourier, N, Nscoeffs, NLayers, NBDRF,
+):
+    """The blocks `D`, `A_upper` and `C_lower` of the LHS and the RHS of `_coeffs_kernel`, in its notation."""
     ################################## Solve for coefficients of homogeneous solution ##########################################
     ############# Refer to section 3.5.2 (single-layer) and 4 (multi-layer) of the Comprehensive Documentation #################
     there_is_beam_source = B_collect is not None
@@ -181,26 +197,25 @@ def _coeffs_kernel(
     C_lower = -jnp.concatenate([G_up_neg[:, 1:], G_up_pos[:, 1:] * E[:, 1:]], axis=-1)        # Layer below, for row blocks ..., NLayers - 2
     # --------------------------------------------------------------------------------------------------------------------------
 
-    # Solve
-    # --------------------------------------------------------------------------------------------------------------------------
-    if use_banded_solver:
-        return _block_tridiagonal_solve(D, A_upper, C_lower, RHS)
+    return D, A_upper, C_lower, RHS
 
-    # Dense LHS assembled from the blocks, one batched solve for all Fourier modes
-    zeros = jnp.zeros((NFourier, NLayers - 1, N, NQuad))
+
+def _dense_LHS(D, A_upper, C_lower):
+    """The dense LHS, of shape `... x L*NQuad x L*NQuad`, of the blocks of `_block_tridiagonal_solve` (same arguments)."""
+    *batch, NLayers, NQuad, _ = D.shape
+    zeros = jnp.zeros((*batch, NLayers - 1, NQuad // 2, NQuad))
     A_full = jnp.concatenate(
-        [jnp.zeros((NFourier, 1, NQuad, NQuad)), jnp.concatenate([A_upper, zeros], axis=-2)], axis=1
+        [jnp.zeros((*batch, 1, NQuad, NQuad)), jnp.concatenate([A_upper, zeros], axis=-2)], axis=-3
     )                                                                                          # Block row 0 has none
     C_full = jnp.concatenate(
-        [jnp.concatenate([zeros, C_lower], axis=-2), jnp.zeros((NFourier, 1, NQuad, NQuad))], axis=1
+        [jnp.concatenate([zeros, C_lower], axis=-2), jnp.zeros((*batch, 1, NQuad, NQuad))], axis=-3
     )                                                                                          # The last block row has none
     LHS = (
-        jnp.einsum("rs, mrij -> mrisj", np.eye(NLayers), D)
-        + jnp.einsum("rs, mrij -> mrisj", np.eye(NLayers, k=-1), A_full)
-        + jnp.einsum("rs, mrij -> mrisj", np.eye(NLayers, k=1), C_full)
-    ).reshape(NFourier, NLayers * NQuad, NLayers * NQuad)
-    return jnp.linalg.solve(LHS, RHS.reshape(NFourier, -1, 1)).reshape(NFourier, NLayers, NQuad)
-    # --------------------------------------------------------------------------------------------------------------------------
+        jnp.einsum("rs, ...rij -> ...risj", np.eye(NLayers), D)
+        + jnp.einsum("rs, ...rij -> ...risj", np.eye(NLayers, k=-1), A_full)
+        + jnp.einsum("rs, ...rij -> ...risj", np.eye(NLayers, k=1), C_full)
+    )
+    return LHS.reshape(*batch, NLayers * NQuad, NLayers * NQuad)
 
 
 def _block_tridiagonal_solve(D, A_upper, C_lower, RHS):

@@ -1,96 +1,109 @@
-[![Run PyTests](https://github.com/LDEO-CREW/Pythonic-DISORT/actions/workflows/continuous_integration.yml/badge.svg)](https://github.com/LDEO-CREW/Pythonic-DISORT/actions/workflows/continuous_integration.yml)
-[![DOI](https://joss.theoj.org/papers/10.21105/joss.06442/status.svg)](https://doi.org/10.21105/joss.06442)
-
-**Version 2.0.1 changelog:** https://github.com/LDEO-CREW/Pythonic-DISORT/releases/tag/v2.0.1
+[![Run PyTests](https://github.com/LDEO-CREW/JAXDISORT/actions/workflows/continuous_integration.yml/badge.svg)](https://github.com/LDEO-CREW/JAXDISORT/actions/workflows/continuous_integration.yml)
 
 # Introduction
-The PythonicDISORT package is a Discrete Ordinates Solver for the (1D) Radiative Transfer Equation 
-in a plane-parallel, horizontally homogeneous atmosphere, with optional pseudo-spherical correction for a low sun.
-It is coded entirely in Python 3 and is a re-implementation rather than a wrapper.
-**As of v2.0, PythonicDISORT runs at one-third to two-thirds the speed of FORTRAN DISORT
-for typical problems (16 to 32 streams, 10 to 50 layers) while being NumPy and Scipy only**.
-PythonicDISORT is intended to be easier to install, use, and modify than FORTRAN-based Discrete Ordinates Solvers.
+JAXDISORT is the [JAX](https://github.com/jax-ml/jax) port of [PythonicDISORT](https://github.com/LDEO-CREW/Pythonic-DISORT)
+2.0.1, a Discrete Ordinates Solver for the (1D) Radiative Transfer Equation
+in a plane-parallel, horizontally homogeneous atmosphere, with optional pseudo-spherical correction for a low sun,
+based on Stamnes' FORTRAN DISORT. JAXDISORT has every feature of PythonicDISORT and the same interface, and adds:
 
-PythonicDISORT is based on Stamnes' FORTRAN DISORT (see References, in particular [2, 3, 8]),
-and as of v2.0, PythonicDISORT has every feature except for delta-M+ (omitted in favor of NT corrections).
-In addition, we added a subroutine to compute actinic fluxes to satisfy a user request, 
-added analytic differentiation and integration with respect to optical depth, and improved on FORTRAN DISORT's handling of singularities.
-Further feature requests as well as feedback are welcome.
+* **Automatic differentiation**: every output (fluxes, intensities, at the quadrature nodes or at arbitrary polar angles,
+  and their analytic `tau`-derivatives and antiderivatives) is differentiable, in forward and reverse mode
+  (`jax.jvp`, `jax.jacfwd`, `jax.vjp`, `jax.jacrev`, `jax.grad`), with respect to every float input
+  (optical depths, single-scattering albedos, phase function moments, `f_arr`, `mu0`, `I0`, `phi0`, sources,
+  boundary conditions, BDRF modes, radii) and to the evaluation points `tau`, `phi` and `mu`.
+* **Compilation and batching**: the solver runs as XLA-compiled kernels, and many atmospheric columns
+  (or wavelengths, or Jacobian columns) can be solved at once with `jax.vmap`, on CPUs or GPUs.
+
+JAXDISORT computes in double precision (`import JAXDISORT` enables `jax_enable_x64`).
 
 You may contact me, Dion, through dh3065@columbia.edu.
 
-The **GitHub repository** is https://github.com/LDEO-CREW/Pythonic-DISORT.
-
-Accompanying Journal of Open Source Software paper: https://joss.theoj.org/papers/10.21105/joss.06442. **Please cite this paper if you use PythonicDISORT**.
-
 # Documentation
-https://pythonic-disort.readthedocs.io/en/latest/
+The mathematics, inputs and outputs are those of PythonicDISORT: see its documentation,
+https://pythonic-disort.readthedocs.io/en/latest/, and the accompanying Jupyter Notebook `docs/Pythonic-DISORT.ipynb`.
+Please cite the Journal of Open Source Software paper of PythonicDISORT, https://doi.org/10.21105/joss.06442,
+if you use JAXDISORT. The decisions and verification of the port are recorded in `docs/PORT_NOTES.md`.
 
-Also see the accompanying Jupyter Notebook `Pythonic-DISORT.ipynb` in the `docs` directory
-of our GitHub repository.
-This Jupyter Notebook provides comprehensive documentation, suggested inputs, explanations, 
-mathematical derivations and verification tests.
-It is highly recommended that new users read the non-optional parts of sections 1 and 2.
+## Usage
+Called eagerly, `jaxdisort` (also available as `pydisort`) is a drop-in replacement for PythonicDISORT's `pydisort`:
+```python
+import JAXDISORT
+mu_arr, flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(tau_arr, omega_arr, Leg_coeffs_all, mu0, I0, phi0, NQuad)
+```
+To differentiate, compile or batch, transform a function which calls `jaxdisort` and evaluates its outputs
+(the output functions themselves cannot be returned from `jax.jit`):
+```python
+import jax
+import numpy as np
+from math import pi
+import JAXDISORT
 
-## PyTest and examples of how to use PythonicDISORT
+NQuad = 48
+mu_views, phi_views = np.linspace(0.2, 1, 24), np.array([0.0, 1.0])
 
-Not only are there verification tests in `Pythonic-DISORT.ipynb`, 
-most of the test problems in Stamnes' `disotest.f90` (download DISORT 4.0.99 from http://www.rtatmocn.com/disort/) have also been recreated and enhanced.
-In these tests, the solutions from PythonicDISORT are compared against solutions 
-from a F2PY-wrapped Stamnes' DISORT (version 4.0.99; wrapper inspired by https://github.com/kconnour/pyRT_DISORT). With PyTest installed, execute the console command `pytest` 
-in the `pydisotest` directory to run these tests. The `pydisotest` directory also contains Jupyter Notebooks to show the implementation of each test.
-These notebooks double up as examples of how to use PythonicDISORT. The tests which have been implemented are:
+def toa_radiances(tau_arr, omega_arr, Leg_coeffs_all):
+    u = JAXDISORT.jaxdisort(
+        tau_arr, omega_arr, Leg_coeffs_all, 0.8, pi, 0.0, NQuad,
+        f_arr=Leg_coeffs_all[:, NQuad], NT_cor=True, BDRF=[0.06], NFourier=32, interpolate_mu=True,
+    )[-1]
+    return u(mu_views, 0.0, phi_views)
 
-* Test Problem 1: Isotropic Scattering
-* Test Problem 2: Rayleigh Scattering, Beam Source
-* Test Problem 3: Henyey-Greenstein Scattering
-* Test Problem 4: Haze-L Scattering, Beam Source
-* Test Problem 5: Cloud C.1 Scattering, Beam Source
-* Test Problem 6: No Scattering, Increasingly Complex Sources (relevant for modeling longwave radiation)
-* Test Problem 7: Absorption + Scattering + All Possible Sources, Lambertian and Hapke Surface Reflectivities (one layer)
-* Test Problem 8: Absorbing / Isotropic-Scattering Medium (multiple layers)
-* Test Problem 9: General Emitting / Absorbing / Scattering Medium (multiple layers)
-* Test Problem 15: Multi-Layers and BDRFs
-* Test Problem PS: Pseudo-spherical correction (`radii_arr`)
-* Test Problem IotS: Intensity at arbitrary polar angles (`interpolate_mu=True`)
+jacobian = jax.jit(jax.jacfwd(toa_radiances, argnums=(0, 1)))   # With respect to tau_arr and omega_arr
+columns = jax.jit(jax.vmap(toa_radiances))                       # Many columns at once, e.g. on a GPU
+```
+Inside `jax.jit`, `jax.vmap` and the derivatives the inputs are traced, so:
+* the input checks and warnings of `jaxdisort` and its output functions apply only to values that are not traced;
+* a traced `I0` is taken to be a beam, so `mu0` must then be valid (pass `I0=0` as a Python or NumPy value for no beam);
+* BC and BDRF functions are called with NumPy arrays where their arguments are not traced (so NumPy functions work),
+  and must be traceable by JAX where they are (e.g. a BDRF function with a traced `mu0`).
 
-(no corresponding Jupyter Notebook)
-* Test Problem 11: Single-Layer vs. Multiple Layers
-* Test Problem I: Antiderivative / integration functionality
-* Test Problem D: Derivative functionality
-* Test Problem NT: NT corrections, at the quadrature nodes and at arbitrary polar angles
+## Differences from PythonicDISORT
+* The eigenproblem of each Fourier mode and layer is symmetrized and solved through a Cholesky decomposition and `eigh`
+  (Stamnes, Tsay & Nakajima 1988), whose derivative JAX supports, instead of the nonsymmetric `eig`.
+* For `NLayers >= use_banded_solver_NLayers`, the boundary-condition system is solved by block Thomas over the layers
+  instead of LAPACK's banded LU (`dgbsv`), which JAX does not have. It is backward stable; in the Fourier mode 0 of nearly
+  conservative scattering it is up to about 100 times less accurate than `dgbsv` (errors at worst about 1e-12).
+* Particular solutions of the direct beam which are resonant (`-1/mu0` within 1e-8 of an eigenvalue, e.g. `mu0` at a
+  quadrature node) use a pseudo-inverse in the eigenbasis instead of an SVD pseudo-inverse.
+* The `cache_asso_leg` argument is removed (it never changed the results).
+* Outputs are JAX arrays; scalar outputs, such as the Fourier error, are 0-d arrays.
+* `subroutines.exprel` is added. `blackbody_contrib_to_BCs` and `generate_s_poly_coeffs`, which integrate with SciPy,
+  remain NumPy functions which JAX cannot trace.
+
+## Tests and examples
+With PyTest and PythonicDISORT 2.0.1 installed (`pip install ".[pytest]"`), run `pytest` in the `pydisotest` directory.
+The tests of PythonicDISORT, against a F2PY-wrapped Stamnes' DISORT (version 4.0.99) and on identities, run unchanged
+(their Jupyter Notebooks, which double up as examples, are those of PythonicDISORT). The tests `JAX_*_test.py` add:
+* `JAX_reference_test.py`: every output against PythonicDISORT, of which JAXDISORT is a port, over random
+  configurations of every feature combination;
+* `JAX_autodiff_test.py`: forward- and reverse-mode derivatives against finite differences and each other;
+* `JAX_banded_solver_test.py`: block Thomas against dense LU and `dgbsv` on DISORT systems;
+* `JAX_gpu_test.py` (on a GPU only): the GPU against the CPU, also for batches of columns.
+
+`pytest --jaxdisort-mode=jit` and `pytest --jaxdisort-mode=vmap` repeat every evaluation of every test with the inputs
+traced under `jax.jit` or `jax.vmap` and check it against the eager evaluation;
+`pytest --jaxdisort-mode=bench` times every call of the tests against PythonicDISORT.
 
 # Installation
+* By cloning repository: `pip install .` in the `JAXDISORT` directory (CPU), or `pip install ".[cuda13]"` for NVIDIA GPUs
+  (see the [JAX installation guide](https://docs.jax.dev/en/latest/installation.html) for other platforms).
 
-* From PyPI: `pip install PythonicDISORT`
-* From Conda-Forge: `conda install -c conda-forge pythonicdisort` or `mamba install -c conda-forge pythonicdisort`
-* By cloning repository: `pip install .` in the `Pythonic-DISORT` directory; `pip install -r all_optional_dependencies.txt` to install all optional dependencies (see *Requirements to run PythonicDISORT*)
-
-## Requirements to run PythonicDISORT
-* Python 3.10+
-* `numpy >= 1.24.4`
+## Requirements to run JAXDISORT
+* Python 3.12+
+* `numpy >= 2.2`
 * `scipy >= 1.15.0`
-* (OPTIONAL) `pytest >= 6.2.5` (Required to use the command `pytest`, see *PyTest and examples of how to use PythonicDISORT*)
+* `jax >= 0.12.1`
+* (OPTIONAL) `pytest >= 6.2.5` and `PythonicDISORT == 2.0.1` (Required to run the tests, see *Tests and examples*)
 
 ## (OPTIONAL) Additional requirements to run the Jupyter Notebook
 * `jupyter > 1.0.0`
 * `notebook > 6.5.2`
 * `matplotlib >= 3.6.0`
 
-In addition, a F2PY-wrapped Stamnes' DISORT or equivalent (https://github.com/kconnour/pyRT_DISORT may work) 
-is required to properly run the last section (section 6).
-
 ## Compatibility
-
-The PythonicDISORT package should be system agnostic given its minimal dependencies and pure Python code.
-Everything in the repository was built and tested on Windows 11. It is written and tuned for double-precision.
-
-**Known issue:** if SciPy uses Intel MKL 2024.2.x (check with `conda list mkl`), Python may crash
-when `NQuad >= 44` and `NLayers >= use_banded_solver_NLayers` (default 5).
-This is a bug in MKL's banded solver `dgbsv`, which PythonicDISORT calls through SciPy, and we observed it on Windows 11 with an AMD CPU.
-To avoid it, either set the environment variable `MKL_CBWR=COMPATIBLE` before starting Python
-(for a conda environment: `conda env config vars set MKL_CBWR=COMPATIBLE`, then reactivate),
-or install an unaffected MKL version (2024.1.0 and 2025.3.0 worked in our tests) or OpenBLAS.
+JAXDISORT runs wherever JAX runs, on CPUs and, with the corresponding JAX installation, on GPUs.
+It is written and verified in double precision. GPUs with fast double precision (e.g. NVIDIA A100 and H100) suit it
+best.
 
 # Acknowledgements
 
@@ -126,3 +139,4 @@ Science and Technology Center (STC) (Award #2019625) under which this package wa
 
 14) Trefethen, L. N.. 1996. *Finite difference and spectral methods for ordinary and partial differential equations.* https://people.maths.ox.ac.uk/trefethen/pdetext.html.
 
+15) Knut Stamnes and Si-Chee Tsay and Teruyuki Nakajima. 1988. *Computation of eigenvalues and eigenvectors for the discrete ordinate and matrix operator methods in radiative transfer.* https://doi.org/10.1016/0022-4073(88)90107-0.

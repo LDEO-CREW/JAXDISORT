@@ -2,10 +2,11 @@
 # Visit https://bit.ly/cffinit to generate yours today!
 
 cff-version: 1.2.0
-title: PythonicDISORT
+title: JAXDISORT
 message: >-
   If you use this software, please cite it using the
-  metadata from this file. Please also cite the JOSS paper:
+  metadata from this file. Please also cite the JOSS paper
+  of PythonicDISORT, of which JAXDISORT is a port:
   https://doi.org/10.21105/joss.06442
 type: software
 authors:
@@ -14,13 +15,13 @@ authors:
     email: dh3065@columbia.edu
     affiliation: Columbia University, Department of Applied Physics and Applied Mathematics
     orcid: 'https://orcid.org/0009-0000-5829-5081'
-repository-code: 'https://github.com/LDEO-CREW/Pythonic-DISORT'
+repository-code: 'https://github.com/LDEO-CREW/JAXDISORT'
 abstract: >-
-  PythonicDISORT is a Discrete Ordinates Solver for the (1D) Radiative Transfer
-  Equation in a single or multi-layer plane-parallel atmosphere. 
-  It is coded entirely in Python 3 and is based on Stamnes'
-  FORTRAN DISORT (see references in the Jupyter Notebook)
-  and has its main features.
+  JAXDISORT is the JAX port of PythonicDISORT, a Discrete Ordinates Solver for
+  the (1D) Radiative Transfer Equation in a single or multi-layer plane-parallel
+  atmosphere based on Stamnes' FORTRAN DISORT (see references in the Jupyter
+  Notebook of PythonicDISORT). It has the features of PythonicDISORT and is
+  differentiable (forward and reverse mode) and batchable on GPUs.
 keywords:
   - Python
   - Radiative Transfer
@@ -28,5 +29,7 @@ keywords:
   - Atmospheric Science
   - Climate Science
   - DISORT
+  - JAX
+  - Automatic Differentiation
 license: MIT
 date-released: 2023-05-30

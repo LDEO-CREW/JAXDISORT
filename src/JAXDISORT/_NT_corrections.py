@@ -169,7 +169,7 @@ def _NT_corrections(
             # Snapped before `u_star` is called, so the warning is issued once
             mu = subroutines._snap_mu(_atleast_1d(mu))
             tau = _atleast_1d(tau)
-            phi = jnp.atleast_1d(phi)
+            phi = _atleast_1d(phi)  # NumPy where not traced: the BC and BDRF functions may be NumPy
 
             if _is_concrete(mu):
                 mask_pos = mu > 0
@@ -204,7 +204,7 @@ def _NT_corrections(
         # The corrected intensity: `u_star` plus the TMS and IMS corrections evaluated at the quadrature nodes
 
             tau = _atleast_1d(tau)
-            phi = jnp.atleast_1d(phi)
+            phi = _atleast_1d(phi)  # NumPy where not traced: the BC and BDRF functions may be NumPy
             NT_corrections = jnp.squeeze(_NT_corrections_at(mu_arr_pos, mu_arr_pos, tau, phi, tau_derivative_order))
 
             # The corrected intensity

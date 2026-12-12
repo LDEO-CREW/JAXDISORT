@@ -440,6 +440,11 @@ def jaxdisort(
         l = jnp.searchsorted(tau_arr, tau, side="left")
         if is_delta_scaled:
             scaled_tau = scaled_tau_arr_with_0[l + 1] - (tau_arr[l] - tau) * scale_tau[l]
+            # At the top of its layer (only tau = 0) the point is referenced to the top, so that it is exactly the
+            # delta-scaled top also when the line above is fused into a multiply-add (under `jax.jit`)
+            scaled_tau = jnp.where(
+                tau == tau_arr_with_0[l], scaled_tau_arr_with_0[l] + (tau - tau_arr_with_0[l]) * scale_tau[l], scaled_tau
+            )
         else:
             scaled_tau = jnp.asarray(tau, dtype=_DTYPE)
         return l, scaled_tau

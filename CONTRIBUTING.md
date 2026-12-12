@@ -1,11 +1,11 @@
 <!-- omit in toc -->
-# Contributing to PythonicDISORT
+# Contributing to JAXDISORT
 
 Thanks for contributing — improvements to correctness, performance, docs, and examples are all welcome.
 
 **Quick links**
-- Docs: https://pythonic-disort.readthedocs.io/en/latest/
-- Issues: https://github.com/LDEO-CREW/Pythonic-DISORT/issues
+- Docs: https://pythonic-disort.readthedocs.io/en/latest/ (those of PythonicDISORT, which JAXDISORT ports; the math is unchanged)
+- Issues: https://github.com/LDEO-CREW/JAXDISORT/issues
 - Security concerns: email dh3065@columbia.edu (please do not open a public issue)
 
 <!-- omit in toc -->
@@ -20,13 +20,13 @@ Thanks for contributing — improvements to correctness, performance, docs, and 
 
 ## Getting set up
 
-PythonicDISORT targets **Python 3.10+**.
+JAXDISORT targets **Python 3.12+** (as JAX does).
 
 1) Fork the repo and clone your fork:
 
 ```bash
-git clone https://github.com/<your-username>/Pythonic-DISORT.git
-cd Pythonic-DISORT
+git clone https://github.com/<your-username>/JAXDISORT.git
+cd JAXDISORT
 ```
 
 2) Create and activate a virtual environment:
@@ -46,7 +46,7 @@ source .venv/bin/activate
   pip install -e .
   ```
 
-- Dev/test deps (adds `pytest`)  
+- Dev/test deps (adds `pytest` and PythonicDISORT 2.0.1, the reference of `JAX_reference_test.py`)  
   ```bash
   pip install -e ".[pytest]"
   ```

@@ -241,7 +241,7 @@ def _build_IotS(
         """
         mu = _snap_mu(_atleast_1d(mu))
         tau = _atleast_1d(tau)
-        phi = jnp.atleast_1d(phi)
+        phi = _atleast_1d(phi)  # NumPy where not traced: the BC and BDRF functions may be NumPy
         l, scaled_tau = process_tau(tau, tau_derivative_order)
         um, boundary = _um(mu, l, scaled_tau, tau_derivative_order, NFourier, NBDRF)
         cosines = jnp.cos(np.arange(NFourier)[:, None] * (phi0 - phi)[None, :])
