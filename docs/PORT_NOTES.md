@@ -115,13 +115,13 @@ user chose plain block Thomas since such errors are far below what radiances nee
   eigensolver would bring them to 9e-12 at 3% (Jacobians) to 16% (forward) of the throughput. The user kept the default
   as long as intensities stay accurate to 1% (2026-12-12); `JAX_gpu_test.py` bounds GPU against CPU by 1e-7, about the
   accuracy of Stamnes' single-precision DISORT.
-- **Throughput** (`bench/columns.py`, retrieval configuration, A100, preliminary: measured with the CPU busy):
-  forward 46 columns/s at batch 1, 854 at 64, 1069 at 256; 7-column forward-mode Jacobians 31, 161 at 64; PythonicDISORT
-  0.3-0.5 s per forward on one core. A 7-column Jacobian of 64 columns peaks at 20 GB (block Thomas keeps the
-  elimination factors of every layer, mode, tangent and column): chunk Jacobians by about 64 columns on a 40 GB GPU.
+- **Gate D, GPU** (`bench/columns.py`, retrieval configuration, A100-SXM4-40GB, idle machine, 2026-12-12): forward
+  46 columns/s at batch 1, 260 at 8, 709 at 32, 847 at 64, 997 at 128, 1073 at 256 (peak 30 GB); 7-column forward-mode
+  Jacobians 32, 117, 154, 160 at 64 (peak 20 GB), out of memory from 128. PythonicDISORT: 0.25 s per forward. Block
+  Thomas keeps the elimination factors of every layer, mode, tangent and column: chunk Jacobians by about 64 columns.
 - **Gate C, CPU** (12 threads, warm, solve and evaluation of the fluxes and of the intensity at 4 x 5 x 2 points):
   at the retrieval size (48 streams, 16 layers, 32 Fourier modes, NT, IotS) one compiled call takes 207 ms against
   PythonicDISORT's 241 ms, an eager call 220 ms (249 ms before the two compiled functions above); on test problem 8c
   (8 streams, 2 layers, IotS) a compiled call takes 0.31 ms, an eager call 16 ms, PythonicDISORT 2.2 ms.
   `pytest --jaxdisort-mode=bench` times every call of the suite, eager and compiled, against PythonicDISORT.
-- Remaining: clean GPU scaling measurements (`bench/columns.py`) on an idle machine.
+- Remaining: what limits GPU latency at small batches and throughput and Jacobian memory at large ones.
