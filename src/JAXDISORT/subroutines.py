@@ -4,7 +4,7 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 import warnings
-from math import pi
+from math import pi, factorial
 from functools import lru_cache
 
 
@@ -342,10 +342,12 @@ def compute_Chapman_factors(mu0, radii_arr):
 
 
 
+@jax.custom_jvp
 def exprel(x):
     """The relative error exponential (e^x - 1) / x, which equals 1 at x = 0,
     as ``scipy.special.exprel`` but traceable by JAX. Within ``|x| < 0.1`` it is evaluated by its Taylor series,
-    so that it and its derivatives are accurate to rounding everywhere.
+    so that it and its derivatives are accurate to rounding everywhere. Its derivative is computed once per argument
+    and scales every tangent, which makes forward-mode Jacobians cheaper.
 
     Parameters
     ----------
@@ -366,6 +368,20 @@ def exprel(x):
     for k in range(_EXPREL_SERIES_ORDER, 0, -1):  # Horner evaluation of sum_k x^k / (k + 1)!
         series = 1 + x_small / (k + 1) * series
     return jnp.where(small, series, jnp.expm1(x_large) / x_large)
+
+
+@exprel.defjvp
+def _exprel_jvp(primals, tangents):
+    (x,), (dx,) = primals, tangents
+    y = exprel(x)
+    x = jnp.asarray(x, dtype=_DTYPE)
+    small = jnp.abs(x) < _EXPREL_SERIES_CUTOFF
+    x_small = jnp.where(small, x, 0)
+    x_large = jnp.where(small, 1, x)
+    derivative = 0.0
+    for k in range(_EXPREL_SERIES_ORDER, 0, -1):  # Horner evaluation of sum_k k x^(k - 1) / (k + 1)!
+        derivative = k / factorial(k + 1) + x_small * derivative
+    return y, jnp.where(small, derivative, (jnp.exp(x_large) - y) / x_large) * dx
 
 
 

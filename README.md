@@ -21,7 +21,7 @@ You may contact me, Dion, through dh3065@columbia.edu.
 # Documentation
 The mathematics, inputs and outputs are those of PythonicDISORT: see its documentation,
 https://pythonic-disort.readthedocs.io/en/latest/, and the accompanying Jupyter Notebook `docs/Pythonic-DISORT.ipynb`.
-Please cite the Journal of Open Source Software paper of PythonicDISORT, https://doi.org/10.21105/joss.06442,
+Please cite the Journal of Open Source Software paper of PythonicDISORT [1], https://doi.org/10.21105/joss.06442,
 if you use JAXDISORT. The decisions and verification of the port are recorded in `docs/PORT_NOTES.md`.
 
 ## Usage
@@ -58,9 +58,67 @@ Inside `jax.jit`, `jax.vmap` and the derivatives the inputs are traced, so:
 * BC and BDRF functions are called with NumPy arrays where their arguments are not traced (so NumPy functions work),
   and must be traceable by JAX where they are (e.g. a BDRF function with a traced `mu0`).
 
+## Performance
+A compiled function is reused when the same function object is called again with the same array shapes and options;
+new values of traced inputs reuse it, anything else compiles anew (a few seconds per program). On an A100 GPU
+(22 streams, 10 layers, fluxes only), an eager call takes 27 ms per column, against 0.013 ms per column for 256
+columns in one compiled call. For a run over many columns:
+* Compile one function, e.g. `jax.jit(jax.vmap(f))`, once, where `f` calls `jaxdisort` and evaluates its outputs.
+  A new `jax.jit` per call, or a function created anew per chunk of data, recompiles every time.
+* Pass everything that varies between columns as arguments (optical properties, `mu0`, `I0`, evaluation points).
+  Arrays that `f` captures are compiled in as constants.
+* Keep shapes and options fixed: `NQuad`, `NLeg`, `NFourier`, the flags, the batch size (pad the last batch) and the
+  number of layers. Group columns by their number of layers, or split layers into equal sublayers to reach a common
+  number (the same atmosphere; layers of zero thickness are not allowed).
+* Select the columns to solve (e.g. sun above the horizon) with NumPy before batching.
+* A process that compiles very many distinct configurations, such as the test suite, should call `jax.clear_caches()`
+  from time to time: each process can hold only a limited number of memory mappings (`vm.max_map_count` on Linux).
+* Batched Jacobians need much memory: on a 40 GB GPU, a 7-column Jacobian of 16-layer, 48-stream columns takes about
+  23 GB per 128 columns.
+
+On CPUs, run one single-threaded process per physical core, each with its own columns:
+* Set `XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"` and pin each process to its own
+  core (e.g. with `taskset`). XLA's threads do not speed up a column (48 streams, 16 layers: 0.23 s per column with 12
+  threads, 0.17 s with one), and unpinned multithreaded processes slow each other down many times over.
+* Such processes scale nearly linearly: on 6 cores each kept 92% to 99% of its speed alone. Hyperthreads added 11% to
+  21% in all.
+* Batching only spares the cost of each call: for columns of 22 streams and 10 layers (fluxes only), batches of 8 or
+  more are 40% faster (0.5 ms per column); for columns of 48 streams and 16 layers, one column per call is fastest.
+* Each process compiles its functions, 5 to 20 s each on one core. With JAX's persistent compilation cache
+  (`jax.config.update("jax_compilation_cache_dir", ...)` on a shared file system, one directory per type of CPU),
+  processes started after the first has compiled load them in under a second.
+* For columns of 48 streams and 16 layers, one A100 at batch 128 did the work of about 225 CPU cores (radiances) or
+  315 (their 7-column Jacobian).
+
+### Performance bottlenecks (work in progress)
+For a large run (many columns on many CPU cores or GPUs), measured on the retrieval configuration of `bench/columns.py`
+(48 streams, 16 layers, 32 Fourier modes, NT corrections, radiances in 48 directions); details in `docs/PORT_NOTES.md`.
+* CPUs: no bottleneck found. Throughput grows with the number of cores, so a run costs, per column, 0.17 s (forward) or
+  1.05 s (7-column Jacobian) of one core. Scaling beyond 6 cores, e.g. on the shared memory of a large node, is not yet
+  measured.
+* GPUs: the throughput of each GPU saturates between batches of 32 and 128 (A100: about 1,250 columns per second
+  forward, 280 Jacobians), bound by batched linear algebra on small matrices. Block Thomas's LU and triangular solves
+  on 48 x 48 blocks take about 40% of the time, the eigen step about a third (cuSOLVER's Jacobi `eigh` on 24 x 24
+  blocks 25%), and layout transposes around these calls about 10%. The vendor routines stream every stage through
+  memory, so the GPU reaches a few percent of its float64 peak.
+* Jacobians (forward mode, 7 columns) take 4.4 times the forward model on the GPU and 6 times on a CPU core, about half
+  of it in the derivatives of the eigen step.
+* Memory grows with batch x number of layers (a 7-column Jacobian of 128 columns: 23 GB), but throughput saturates
+  first, so a smaller batch costs little.
+* Compilation is paid once per configuration and process (5 to 20 s on one CPU core, under a second from the persistent
+  cache), so it matters only for runs with many configurations, e.g. columns grouped by many numbers of layers.
+
+Work in progress:
+* Custom GPU kernels (Triton, through Pallas) for block Thomas (all layers in one kernel, the blocks kept on chip) and
+  for the eigen step (Cholesky and Jacobi on chip), swappable with the JAX implementation: estimated 20% to 35% faster
+  at large batches and more at batch 1 (not yet measured). With them, a derivative rule for the whole eigen step,
+  which would replace the triangular solves of its tangents by matrix products.
+* float32 with the eigenproblems in float64 (branch `f32`, deferred): 20% to 36% faster on an A100 at batches of 32
+  or more, radiances within 1e-4 of float64; it matters most on GPUs with slow float64.
+
 ## Differences from PythonicDISORT
 * The eigenproblem of each Fourier mode and layer is symmetrized and solved through a Cholesky decomposition and `eigh`
-  (Stamnes, Tsay & Nakajima 1988), whose derivative JAX supports, instead of the nonsymmetric `eig`.
+  [2], whose derivative JAX supports, instead of the nonsymmetric `eig`.
 * For `NLayers >= use_banded_solver_NLayers`, the boundary-condition system is solved by block Thomas over the layers
   instead of LAPACK's banded LU (`dgbsv`), which JAX does not have; any threshold is accepted (PythonicDISORT requires
   at least 3). It is backward stable; in the Fourier mode 0 of nearly conservative scattering it is up to about 100
@@ -85,7 +143,10 @@ The tests of PythonicDISORT, against a F2PY-wrapped Stamnes' DISORT (version 4.0
 `pytest --jaxdisort-mode=jit` and `pytest --jaxdisort-mode=vmap` repeat every evaluation of every test with the inputs
 traced under `jax.jit` or `jax.vmap` and check it against the eager evaluation;
 `pytest --jaxdisort-mode=bench` times every call of the tests (the solve and an evaluation of its outputs) against
-PythonicDISORT, both eager and compiled as one `jax.jit` function of its float inputs.
+PythonicDISORT, both eager and compiled as one `jax.jit` function of its float inputs. The traced modes compile one
+program per evaluation of every call, thousands in all, since the tests sweep shapes and options; `conftest.py` keeps
+them in a persistent cache (`~/.cache/jaxdisort_compilation`, or `$JAXDISORT_COMPILATION_CACHE`), which speeds up
+reruns until the code changes.
 
 # Installation
 * By cloning repository: `pip install .` in the `JAXDISORT` directory (CPU), or `pip install ".[cuda13]"` for NVIDIA GPUs
@@ -98,20 +159,11 @@ PythonicDISORT, both eager and compiled as one `jax.jit` function of its float i
 * `jax >= 0.12.1`
 * (OPTIONAL) `pytest >= 6.2.5` and `PythonicDISORT == 2.0.1` (Required to run the tests, see *Tests and examples*)
 
-## (OPTIONAL) Additional requirements to run the Jupyter Notebook
-* `jupyter > 1.0.0`
-* `notebook > 6.5.2`
-* `matplotlib >= 3.6.0`
-
 ## Compatibility
 JAXDISORT runs wherever JAX runs, on CPUs and, with the corresponding JAX installation, on GPUs.
 It is written and verified in double precision. GPUs with fast double precision (e.g. NVIDIA A100 and H100) suit it
 best. On GPUs, JAX's default eigensolver for small matrices (cuSOLVER's Jacobi method) is slightly less accurate than
 LAPACK: near conservative scattering, radiances on a GPU can differ from those on a CPU by about 1e-9 relative.
-Compiled kernels are cached per configuration (array shapes and options); a process which compiles very many
-distinct configurations should call `jax.clear_caches()` from time to time, since each CPU process can hold only a
-limited number of memory mappings (`vm.max_map_count` on Linux). Batched Jacobians need much memory: on a 40 GB GPU,
-a 7-column Jacobian of 16-layer, 48-stream columns takes about 23 GB per 128 columns.
 
 # Acknowledgements
 
@@ -119,32 +171,5 @@ I acknowledge funding from NSF through the Learning the Earth with Artificial in
 Science and Technology Center (STC) (Award #2019625) under which this package was initially created.
 
 # References
-1) S. Chandrasekhar. 1960. *Radiative Transfer.*
-
-2) Knut Stamnes and S-Chee Tsay and Warren Wiscombe and Kolf Jayaweera. 1988. *Numerically stable algorithm for discrete-ordinate-method radiative transfer in multiple scattering and emitting layered media.* http://opg.optica.org/ao/abstract.cfm?URI=ao-27-12-2502.
-
-3) Stamnes, S.. 1999. *LLLab disort website.* http://www.rtatmocn.com/disort/.
-
-4) Knut Stamnes and Paul Conklin. 1984. *A new multi-layer discrete ordinate approach to radiative transfer in vertically inhomogeneous atmospheres.* https://www.sciencedirect.com/science/article/pii/0022407384900311.
-
-5) W. J. Wiscombe. 1977. *The Delta–M Method: Rapid Yet Accurate Radiative Flux Calculations for Strongly Asymmetric Phase Functions.* https://journals.ametsoc.org/view/journals/atsc/34/9/1520-0469_1977_034_1408_tdmrya_2_0_co_2.xml.
-
-6) J. H. Joseph and W. J. Wiscombe and J. A. Weinman. 1976. *The Delta-Eddington Approximation for Radiative Flux Transfer.* https://journals.ametsoc.org/view/journals/atsc/33/12/1520-0469_1976_033_2452_tdeafr_2_0_co_2.xml.
-
-7) Sykes, J. B.. 1951. *Approximate Integration of the Equation of Transfer.* https://doi.org/10.1093/mnras/111.4.377.
-
-8) Stamnes, Knut and Tsay, Si-Chee and Wiscombe, Warren and Laszlo, Istvan and Einaudi, Franco. 2000. *General Purpose Fortran Program for Discrete-Ordinate-Method Radiative Transfer in Scattering and Emitting Layered Media: An Update of DISORT.*
-
-9) Z. Lin and S. Stamnes and Z. Jin and I. Laszlo and S.-C. Tsay and W.J. Wiscombe and K. Stamnes. 2015. *Improved discrete ordinate solutions in the presence of an anisotropically reflecting lower boundary: Upgrades of the DISORT computational tool.* https://www.sciencedirect.com/science/article/pii/S0022407315000679.
-
-10) Knut Stamnes. 1982. *On the computation of angular distributions of radiation in planetary atmospheres.* https://www.sciencedirect.com/science/article/pii/0022407382900966.
-
-11) T. Nakajima and M. Tanaka. 1988. *Algorithms for radiative intensity calculations in moderately thick atmospheres using a truncation approximation.* https://www.sciencedirect.com/science/article/pii/0022407388900313.
-
-12) Connour, Kyle and Wolff, Michael. 2020. *pyRT_DISORT: A pre-processing front-end to help make DISORT simulations easier in Python.* https://github.com/kconnour/pyRT_DISORT.
-
-13) Arne Dahlback and Knut Stamnes. 1991. *A new spherical model for computing the radiation field available for photolysis and heating at twilight.* https://doi.org/10.1016/0032-0633(91)90061-E.
-
-14) Trefethen, L. N.. 1996. *Finite difference and spectral methods for ordinary and partial differential equations.* https://people.maths.ox.ac.uk/trefethen/pdetext.html.
-
-15) Knut Stamnes and Si-Chee Tsay and Teruyuki Nakajima. 1988. *Computation of eigenvalues and eigenvectors for the discrete ordinate and matrix operator methods in radiative transfer.* https://doi.org/10.1016/0022-4073(88)90107-0.
+1) Ho, Dion J. X. 2024. *PythonicDISORT: A Python reimplementation of the Discrete Ordinate Radiative Transfer package DISORT.* Journal of Open Source Software, 9(103), 6442. https://doi.org/10.21105/joss.06442.
+2) Stamnes, K., Tsay, S.-C. and Nakajima, T. 1988. *Computation of eigenvalues and eigenvectors for the discrete ordinate and matrix operator methods in radiative transfer.* Journal of Quantitative Spectroscopy and Radiative Transfer, 39(5), 415-419. https://doi.org/10.1016/0022-4073(88)90107-0.

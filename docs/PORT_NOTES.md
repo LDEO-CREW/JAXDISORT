@@ -8,8 +8,8 @@ arguments and measurements that support them, and its status, for later work on 
 | Stage | Content | Status |
 |---|---|---|
 | Stage 1, Part 1 (`main`) | Feature-for-feature float64 port; traceable by `jit`/`vmap`/`grad`; GPU | Complete (2026-12-12, commit 75754f9; see Verification) |
-| Stage 1, Part 2 (branch `f32`) | float32 version, thresholds and tolerances re-tuned against Stamnes' FORTRAN DISORT (single precision, via pyDISORT), and the float64 study | Next, in a later session, on the user's go-ahead (see *Part 2 preparation*) |
-| Stage 2 | Retrieval-specific version: top-of-atmosphere radiances only, adaptive layer splitting and merging, the retrieval machinery | Most likely on Part 1, to be confirmed |
+| Stage 1, Part 2 (branch `f32`) | float32 version, thresholds and tolerances re-tuned against Stamnes' FORTRAN DISORT (single precision, via pyDISORT), and the float64 study | Explored 2026-12-13, then deferred by the user (see *Part 2 preparation*) |
+| Stage 2 | Retrieval-specific version: top-of-atmosphere radiances only, adaptive layer splitting and merging, the retrieval machinery | Builds on Part 1 (user, 2026-12-13) |
 
 ## Decisions (2026-12-12)
 
@@ -157,6 +157,28 @@ user chose plain block Thomas since such errors are far below what radiances nee
   forward 634 at 256; 64 layers 39 / 25, 295 / 65, forward 313 at 128. Throughput scales as 1 / NLayers and saturates
   from batch 32 to 128; memory grows with batch x NLayers. The remaining ceiling is cuSOLVER's and cuBLAS's batched
   small-matrix kernels (about half of the GPU time); float32 is Part 2.
+- **CPU, one column per core** (2026-12-13; K processes, each pinned to one core with XLA single-threaded, timed
+  together after compiling; a 6-core VM, 2 hyperthreads per core): one column on one core takes 0.173 s (retrieval
+  configuration, forward; 0.23 s with 12 threads in one process), 1.09 s (its 7-column Jacobian) and 0.8 ms (fluxes
+  only, 22 streams, 10 layers; 0.5 ms in batches of 8 or more, whereas a batch of 8 slows the retrieval forward by 9%).
+  Each process keeps 97% to 101% of its speed alone with 2 or 3 processes and 92% to 99% with 6; hyperthreads add 11%
+  to 21% in all. Compiling on one core takes 9.7 s (forward), 19.4 s (Jacobian) and 5.3 s (fluxes), tracing 0.3 to 1.6
+  s, loading from the persistent compilation cache 0.07 to 0.33 s; with the cache, a process with one function starts
+  in 3 to 5 s and holds 0.6 GB (forward, fluxes) or 1.1 GB (Jacobian). One A100 at batch 128 does the work of about 225
+  cores (forward) or 315 (Jacobian). Scripts (outside the repository): `~/ext/cpu_scaling`.
+- **Jacobian profile** (2026-12-13; retrieval configuration, 7 tangents; A100 at batch 128 and one CPU core). XLA
+  names a fusion after its root operation (a `copy_bitcast_fusion` can hold the arithmetic of a whole expression) and
+  leaves some without metadata, so kernels are attributed by the op names inside each fusion. From forward to Jacobian,
+  on the GPU and on the CPU: the eigen step 44 to 259 ms and 76 to 414 ms (on the CPU most of another 266 ms outside
+  the named kernels are tangents of its 24 x 24 matrices); block Thomas 48 to 115 ms and 60 to 196 ms; IotS 5 to 57 ms
+  and 12 to 212 ms. Pure data movement takes the same share of both (GPU 10%, CPU about 20%).
+  - The user's pick: `exprel` with a `custom_jvp`, its derivative computed once and scaling every tangent instead of
+    differentiating both branches of its series per tangent. Jacobian -4% on the GPU and -5% to -7% on the CPU, forward
+    unchanged, Jacobians within 1e-13 relative; +12 lines.
+  - Deferred until the Triton kernels are examined (user, 2026-12-13): a JVP rule for the whole eigen step. Its tangents
+    spend 57 ms of the GPU's 259 in four triangular solves (JAX's rules for `cholesky` and `triangular_solve`) against
+    25 ms for `eigh`; the eigenvector matrix `diag(1/t) L^-T V` has the closed-form inverse `V^T L^T diag(t)`, which
+    would turn those solves into matrix products.
 
 ## Custom GPU kernels (possible future work)
 
@@ -222,7 +244,14 @@ same launches run with little work each, and the GPU is mostly idle.
 
 ## Part 2 preparation (float32 branch)
 
-Starts on the user's go-ahead, in a later session. Plan: `~/.claude/plans/` (the Stage 1 plan, Part 2 section).
+**Deferred** (user, 2026-12-13): of importance, since GPUs with fast double precision are rare and growing rarer, but
+not immediately. An exploration on branch `f32` (commit b174e5f; its PORT_NOTES, *Part 2 exploration*, holds the
+measurements and what remains) found that plain float32 fails on GPUs, through TF32 matrix products (JAX's default on
+the A100) and float32 eigenproblems, which are wrong in every Fourier mode. With the eigenproblems in float64, as in
+Stamnes' DISORT, and full-precision matrix products, radiances agree with float64 to 3e-6 to 9e-5 (DISORT in single
+precision: 4e-6 to 4e-5), and the A100 gains 20% to 36% at batches of 32 or more, the float64 eigenproblems then taking
+half of the GPU time. The checklist below predates the exploration. Plan: `~/.claude/plans/` (the Stage 1 plan, Part 2
+section).
 
 - **Branch** `f32` from `main` (75754f9 or later). x64 not enabled on import; `_DTYPE = jnp.float32`.
 - **Thresholds to re-tune** (all in `subroutines.py`, float64 values): `_SHORTCUT_THRESHOLD` 1e-8,
