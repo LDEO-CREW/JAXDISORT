@@ -121,9 +121,9 @@ user chose plain block Thomas since such errors are far below what radiances nee
   eigensolver would bring them to 9e-12 at 3% (Jacobians) to 16% (forward) of the throughput. The user kept the default
   as long as intensities stay accurate to 1% (2026-12-12); `JAX_gpu_test.py` bounds GPU against CPU by 1e-7, about the
   accuracy of Stamnes' single-precision DISORT.
-- **Gate D, GPU** (`bench/columns.py`, retrieval configuration, A100-SXM4-40GB, idle machine, 2026-12-12, before the
+- **Gate D, GPU** (`JAX_throughput.py`, retrieval configuration, A100-SXM4-40GB, idle machine, 2026-12-12, before the
   optimizations below): forward 46 columns/s at batch 1, 260 at 8, 709 at 32, 847 at 64, 997 at 128, 1073 at 256
-  (peak 30 GB); 7-column forward-mode Jacobians 32, 117, 154, 160 at 64 (peak 20 GB), out of memory from 128.
+  (peak 30 GB); 7-parameter forward-mode Jacobians 32, 117, 154, 160 at 64 (peak 20 GB), out of memory from 128.
   PythonicDISORT: 0.25 s per forward.
 - **Gate C, CPU** (12 threads, warm, solve and evaluation of the fluxes and of the intensity at 4 x 5 x 2 points):
   at the retrieval size (48 streams, 16 layers, 32 Fourier modes, NT, IotS) one compiled call takes 207 ms against
@@ -144,7 +144,7 @@ user chose plain block Thomas since such errors are far below what radiances nee
     solves on 48 x 48 blocks 38%, cuSOLVER's Jacobi `eigh` on 24 x 24 blocks 23%, layout transposes about 10%. Roofline
     (XLA's count, which omits the cuSOLVER and cuBLAS calls): 0.55 flop/byte, 0.19 TFLOP/s (2% of the FP64 peak) and
     345 GB/s (22% of the HBM bandwidth): small-matrix kernels, not compute, bound the throughput.
-  - A 7-column Jacobian at batch 64 (20 GB of temporaries) was mostly block Thomas's forward-mode tangents: the
+  - A 7-parameter Jacobian at batch 64 (20 GB of temporaries) was mostly block Thomas's forward-mode tangents: the
     elimination factors of every layer, mode and column for each of the 7 tangents.
 - **GPU and CPU optimizations** (user's pick, 2026-12-12; retrieval configuration, outputs within 5e-12 relative):
   block Thomas with N + 1 right-hand sides (GPU forward -11% at batch 256, Jacobian -12%, CPU -8 to -10%; no added
@@ -152,14 +152,14 @@ user chose plain block Thomas since such errors are far below what radiances nee
   the Legendre recurrence unrolled 32 times (one column on the GPU 21 to 9 ms; -5% at batch 256; 1 line). Measured and
   rejected: the dense boundary-condition solve (CPU 2 times slower, GPU out of memory at batch 256) and XLA's CUDA graphs
   off (8% slower).
-- **GPU scaling after these** (`bench/columns.py`, A100, forward / 7-column Jacobian in columns per second): 16 layers
+- **GPU scaling after these** (`JAX_throughput.py`, A100, forward / 7-parameter Jacobian in columns/s): 16 layers
   113 / 67 at batch 1, 1046 / 252 at 32, 1223 / 268 at 128 (23 GB), forward 1264 at 256; 32 layers 69 / 38, 568 / 129,
   forward 634 at 256; 64 layers 39 / 25, 295 / 65, forward 313 at 128. Throughput scales as 1 / NLayers and saturates
   from batch 32 to 128; memory grows with batch x NLayers. The remaining ceiling is cuSOLVER's and cuBLAS's batched
   small-matrix kernels (about half of the GPU time); float32 is Part 2.
 - **CPU, one column per core** (2026-12-13; K processes, each pinned to one core with XLA single-threaded, timed
   together after compiling; a 6-core VM, 2 hyperthreads per core): one column on one core takes 0.173 s (retrieval
-  configuration, forward; 0.23 s with 12 threads in one process), 1.09 s (its 7-column Jacobian) and 0.8 ms (fluxes
+  configuration, forward; 0.23 s with 12 threads in one process), 1.09 s (its 7-parameter Jacobian) and 0.8 ms (fluxes
   only, 22 streams, 10 layers; 0.5 ms in batches of 8 or more, whereas a batch of 8 slows the retrieval forward by 9%).
   Each process keeps 97% to 101% of its speed alone with 2 or 3 processes and 92% to 99% with 6; hyperthreads add 11%
   to 21% in all. Compiling on one core takes 9.7 s (forward), 19.4 s (Jacobian) and 5.3 s (fluxes), tracing 0.3 to 1.6
@@ -183,10 +183,9 @@ user chose plain block Thomas since such errors are far below what radiances nee
 ## Custom GPU kernels (possible future work)
 
 After the optimizations above, cuSOLVER's and cuBLAS's batched small-matrix kernels take about half of the GPU time
-at the retrieval configuration (batch 256: Jacobi `eigh` on 24 x 24 blocks 49 ms, block Thomas's LU and triangular
-solves on 48 x 48 blocks about 50 ms, of 192 ms), and layout transposes around these calls another 10%. The user has
-experience with Triton and would consider writing kernels specialized for these, provided they are standalone and can
-be swapped in and out. That is plausible.
+at the retrieval configuration (batch 256: about 100 ms of 192; see the table), and layout transposes around these
+calls another 10%. The user has experience with Triton and would consider writing kernels specialized for these,
+provided they are standalone and can be swapped in and out.
 
 **The problems** (N = NQuad/2 = 24; retrieval configuration at batch 256: 256 columns x 32 Fourier modes x 16 layers):
 
@@ -197,9 +196,9 @@ be swapped in and out. That is plausible.
 
 **Why they are "small" despite batching.** Batching multiplies the number of problems, not their size. Each matrix is
 4.6 KB (24 x 24) or 18 KB (48 x 48) in float64, so it fits in one streaming multiprocessor's registers or shared
-memory, and its O(n^3) work on O(n^2) data is about n/24 flop per byte (an LU read and written once): about
-2 flop/byte for the 48 x 48 LU, below the A100's FP64 ridge point (about 6 flop/byte). The work is therefore bound by memory traffic unless a matrix stays
-on chip from start to finish. The vendor routines instead run each stage as its own kernel, every one streaming the
+memory, and its O(n^3) work on O(n^2) data is about n/24 flop per byte (an LU read and written once): about 2
+flop/byte for the 48 x 48 LU, below the A100's FP64 ridge point (about 6 flop/byte). The work is therefore bound by
+memory traffic unless a matrix stays on chip from start to finish. The vendor routines instead run each stage as its own kernel, every one streaming the
 whole batch through HBM: LU panels, pivots to permutation, the row permutation, two triangular solves; XLA adds the
 Schur products, slices and layout transposes (row-major to the column-major the libraries expect). They are tuned
 for larger matrices, and cuSOLVER's batched Jacobi (n <= 32) runs its sweeps in several launches. Block Thomas
@@ -225,7 +224,7 @@ same launches run with little work each, and the GPU is mostly idle.
   wrapper), so the `custom_jvp` rule and the tests are unchanged; float64, and float32 for Part 2 (check Triton's
   float64 support for `tl.dot`, or use broadcast-and-sum products). Accuracy at least as good as now: block Thomas
   passes `JAX_banded_solver_test.py`; the eigensolver matches cuSOLVER's Jacobi (residual 1.1e-14 of the norm) or
-  better (LAPACK 1.4e-15). Acceptance: the eager, jit and vmap suites, `JAX_gpu_test.py`, and `bench/columns.py`
+  better (LAPACK 1.4e-15). Acceptance: the eager, jit and vmap suites, `JAX_gpu_test.py`, and `JAX_throughput.py`
   against the JAX implementation.
 
 **Integration.**
@@ -274,7 +273,7 @@ section).
   - cuSOLVER's Jacobi eigensolver in float32 on the GPU (in float64 it made GPU radiances differ from the CPU's by
     up to 7e-10).
 - **float64 study** (both branches): FP64:FP32 rates of the hardware (A100 against A40-class GPUs, from NVIDIA's
-  datasheets); what x64 changes inside JAX; measured throughput and memory (`bench/columns.py`, GPU profiles as in
+  datasheets); what x64 changes inside JAX; measured throughput and memory (`JAX_throughput.py`, GPU profiles as in
   *Verification*); float32 radiances and Jacobians against float64 at the retrieval configuration.
 - **Process**: the user's code guidelines (`~/.claude/CLAUDE.md`, "How I want code written"); optimizations and
   precision trade-offs are listed with measured gains and output changes for the user to pick; ask when uncertain.

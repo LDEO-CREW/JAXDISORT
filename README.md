@@ -1,7 +1,7 @@
 [![Run PyTests](https://github.com/LDEO-CREW/JAXDISORT/actions/workflows/continuous_integration.yml/badge.svg)](https://github.com/LDEO-CREW/JAXDISORT/actions/workflows/continuous_integration.yml)
 
 # Introduction
-JAXDISORT is the [JAX](https://github.com/jax-ml/jax) port of [PythonicDISORT](https://github.com/LDEO-CREW/Pythonic-DISORT)
+JAXDISORT is the JAX port of [PythonicDISORT](https://github.com/LDEO-CREW/Pythonic-DISORT)
 2.0.1, a Discrete Ordinates Solver for the (1D) Radiative Transfer Equation
 in a plane-parallel, horizontally homogeneous atmosphere, with optional pseudo-spherical correction for a low sun,
 based on Stamnes' FORTRAN DISORT. JAXDISORT has every feature of PythonicDISORT and the same interface, and adds:
@@ -14,15 +14,16 @@ based on Stamnes' FORTRAN DISORT. JAXDISORT has every feature of PythonicDISORT 
 * **Compilation and batching**: the solver runs as XLA-compiled kernels, and many atmospheric columns
   (or wavelengths, or Jacobian columns) can be solved at once with `jax.vmap`, on CPUs or GPUs.
 
-JAXDISORT computes in double precision (`import JAXDISORT` enables `jax_enable_x64`).
+JAXDISORT computes in double precision (`import JAXDISORT` enables `jax_enable_x64`); a single-precision branch is under
+consideration.
 
 You may contact me, Dion, through dh3065@columbia.edu.
 
 # Documentation
-The mathematics, inputs and outputs are those of PythonicDISORT: see its documentation,
+The mathematics, inputs and outputs are largely those of PythonicDISORT: see its documentation,
 https://pythonic-disort.readthedocs.io/en/latest/, and the accompanying Jupyter Notebook `docs/Pythonic-DISORT.ipynb`.
 Please cite the Journal of Open Source Software paper of PythonicDISORT [1], https://doi.org/10.21105/joss.06442,
-if you use JAXDISORT. The decisions and verification of the port are recorded in `docs/PORT_NOTES.md`.
+if you use JAXDISORT.
 
 ## Usage
 Called eagerly, `jaxdisort` (also available as `pydisort`) is a drop-in replacement for PythonicDISORT's `pydisort`:
@@ -30,8 +31,8 @@ Called eagerly, `jaxdisort` (also available as `pydisort`) is a drop-in replacem
 import JAXDISORT
 mu_arr, flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(tau_arr, omega_arr, Leg_coeffs_all, mu0, I0, phi0, NQuad)
 ```
-Eager calls pay JAX's dispatch for every operation. To compile (for speed), differentiate or batch, transform a
-function which calls `jaxdisort` and evaluates its outputs (the output functions themselves cannot be returned from
+Eager calls pay JAX's dispatch for every operation. To compile (for speed), differentiate, or batch, define a
+function that calls `jaxdisort` AND evaluates its outputs (the output functions themselves cannot be returned from
 `jax.jit`):
 ```python
 import jax
@@ -43,14 +44,19 @@ NQuad = 48
 mu_views, phi_views = np.linspace(0.2, 1, 24), np.array([0.0, 1.0])
 
 def toa_radiances(tau_arr, omega_arr, Leg_coeffs_all):
+    """Radiances at the top of the atmosphere of one column, at 24 polar angles and 2 azimuths: shape (24, 2)."""
     u = JAXDISORT.jaxdisort(
         tau_arr, omega_arr, Leg_coeffs_all, 0.8, pi, 0.0, NQuad,
         f_arr=Leg_coeffs_all[:, NQuad], NT_cor=True, BDRF=[0.06], NFourier=32, interpolate_mu=True,
     )[-1]
     return u(mu_views, 0.0, phi_views)
 
-jacobian = jax.jit(jax.jacfwd(toa_radiances, argnums=(0, 1)))   # With respect to tau_arr and omega_arr
-columns = jax.jit(jax.vmap(toa_radiances))                       # Many columns at once, e.g. on a GPU
+# A function of the same inputs as toa_radiances, returning the derivatives of its radiances with respect to tau_arr
+# and omega_arr: two arrays of shape (24, 2, NLayers). Compiled on its first call
+toa_jacobian = jax.jit(jax.jacfwd(toa_radiances, argnums=(0, 1)))
+# A function computing the radiances of B columns at once, e.g. on a GPU: each input of toa_radiances gains a leading
+# axis of length B; output shape (B, 24, 2). Compiled on its first call, and whenever B changes
+toa_radiances_batched = jax.jit(jax.vmap(toa_radiances))
 ```
 Inside `jax.jit`, `jax.vmap` and the derivatives the inputs are traced, so:
 * the input checks and warnings of `jaxdisort` and its output functions apply only to values that are not traced;
@@ -59,60 +65,87 @@ Inside `jax.jit`, `jax.vmap` and the derivatives the inputs are traced, so:
   and must be traceable by JAX where they are (e.g. a BDRF function with a traced `mu0`).
 
 ## Performance
-A compiled function is reused when the same function object is called again with the same array shapes and options;
-new values of traced inputs reuse it, anything else compiles anew (a few seconds per program). On an A100 GPU
+A compiled function is reused when the same function object is called again with the same array shapes and options,
+whatever the values of its traced inputs; anything else compiles anew (a few seconds per program). On an A100 GPU
 (22 streams, 10 layers, fluxes only), an eager call takes 27 ms per column, against 0.013 ms per column for 256
 columns in one compiled call. For a run over many columns:
-* Compile one function, e.g. `jax.jit(jax.vmap(f))`, once, where `f` calls `jaxdisort` and evaluates its outputs.
-  A new `jax.jit` per call, or a function created anew per chunk of data, recompiles every time.
-* Pass everything that varies between columns as arguments (optical properties, `mu0`, `I0`, evaluation points).
-  Arrays that `f` captures are compiled in as constants.
+* Pass as arguments only what varies between columns (optical properties, `mu0`, `I0`, evaluation points); let the
+  rest be compiled in as constants.
 * Keep shapes and options fixed: `NQuad`, `NLeg`, `NFourier`, the flags, the batch size (pad the last batch) and the
   number of layers. Group columns by their number of layers, or split layers into equal sublayers to reach a common
-  number (the same atmosphere; layers of zero thickness are not allowed).
-* Select the columns to solve (e.g. sun above the horizon) with NumPy before batching.
+  number.
+* Select the columns to solve with NumPy before batching (see the example below).
 * A process that compiles very many distinct configurations, such as the test suite, should call `jax.clear_caches()`
   from time to time: each process can hold only a limited number of memory mappings (`vm.max_map_count` on Linux).
-* Batched Jacobians need much memory: on a 40 GB GPU, a 7-column Jacobian of 16-layer, 48-stream columns takes about
-  23 GB per 128 columns.
+* Batched Jacobians need a lot of memory, growing with batch x number of layers: a 7-parameter Jacobian of 128 columns
+  (48 streams, 16 layers) takes about 23 GB. Throughput saturates before that (see below), so a smaller batch costs
+  little.
 
-On CPUs, run one single-threaded process per physical core, each with its own columns:
+For example, the upward flux at the top and the downward flux at the bottom of many columns, some of them at night:
+```python
+import jax
+import numpy as np
+from math import pi
+import JAXDISORT
+
+NQuad, NLayers, NColumns, B = 16, 10, 1000, 256    # B: the batch size
+
+def fluxes(tau_arr, omega_arr, Leg_coeffs_all, mu0):
+    """Upward flux at the top and downward (diffuse + direct) flux at the bottom of one column: shape (2,)."""
+    flux_up, flux_down = JAXDISORT.jaxdisort(tau_arr, omega_arr, Leg_coeffs_all, mu0, pi, 0.0, NQuad)[1:3]
+    diffuse_down, direct_down = flux_down(tau_arr[-1])
+    return jax.numpy.stack([flux_up(0.0), diffuse_down + direct_down])
+
+# The fluxes of B columns at once: each input gains a leading axis of length B; output shape (B, 2)
+fluxes_batched = jax.jit(jax.vmap(fluxes))
+
+rng = np.random.default_rng(0)
+tau_arr = np.cumsum(rng.uniform(0.1, 2, (NColumns, NLayers)), axis=1)
+omega_arr = rng.uniform(0.5, 0.99, (NColumns, NLayers))
+Leg_coeffs_all = rng.uniform(0.7, 0.9, (NColumns, NLayers, 1)) ** np.arange(NQuad)   # Henyey-Greenstein
+mu0 = rng.uniform(-1, 1, NColumns)
+
+cols = np.flatnonzero(mu0 > 0)                              # Sun above the horizon
+cols = np.pad(cols, (0, -cols.size % B), mode="edge")       # Pad the last batch with its last column
+out = np.full((NColumns, 2), np.nan)                        # NaN where the sun is down
+for i in np.split(cols, cols.size // B):
+    out[i] = fluxes_batched(tau_arr[i], omega_arr[i], Leg_coeffs_all[i], mu0[i])
+```
+
+On CPUs, run one single-threaded process per hyperthread, each with its own columns:
 * Set `XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"` and pin each process to its own
-  core (e.g. with `taskset`). XLA's threads do not speed up a column (48 streams, 16 layers: 0.23 s per column with 12
-  threads, 0.17 s with one), and unpinned multithreaded processes slow each other down many times over.
-* Such processes scale nearly linearly: on 6 cores each kept 92% to 99% of its speed alone. Hyperthreads added 11% to
-  21% in all.
+  hyperthread (e.g. with `taskset`). XLA's threads do not speed up a column (48 streams, 16 layers: 0.23 s per column
+  with 12 threads, 0.17 s with one), and unpinned multithreaded processes slow each other down many times over.
+* Such processes scale nearly linearly (NOT stress-tested): on 6 cores each kept 92% to 99% of its speed alone.
+  Two processes per core (one per hyperthread) raised the total by 11% to 21%, at the cost of twice the memory and 1.8
+  times the time per column.
 * Batching only spares the cost of each call: for columns of 22 streams and 10 layers (fluxes only), batches of 8 or
   more are 40% faster (0.5 ms per column); for columns of 48 streams and 16 layers, one column per call is fastest.
-* Each process compiles its functions, 5 to 20 s each on one core. With JAX's persistent compilation cache
-  (`jax.config.update("jax_compilation_cache_dir", ...)` on a shared file system, one directory per type of CPU),
-  processes started after the first has compiled load them in under a second.
+* Each process compiles its functions (5 to 20 s each on one core) unless another has cached them: give all processes
+  the same `jax.config.update("jax_compilation_cache_dir", path)`, one `path` per CPU type, and later ones load them in
+  under a second.
 * For columns of 48 streams and 16 layers, one A100 at batch 128 did the work of about 225 CPU cores (radiances) or
-  315 (their 7-column Jacobian).
+  315 (7-parameter Jacobian).
 
-### Performance bottlenecks (work in progress)
-For a large run (many columns on many CPU cores or GPUs), measured on the retrieval configuration of `bench/columns.py`
-(48 streams, 16 layers, 32 Fourier modes, NT corrections, radiances in 48 directions); details in `docs/PORT_NOTES.md`.
-* CPUs: no bottleneck found. Throughput grows with the number of cores, so a run costs, per column, 0.17 s (forward) or
-  1.05 s (7-column Jacobian) of one core. Scaling beyond 6 cores, e.g. on the shared memory of a large node, is not yet
-  measured.
-* GPUs: the throughput of each GPU saturates between batches of 32 and 128 (A100: about 1,250 columns per second
-  forward, 280 Jacobians), bound by batched linear algebra on small matrices. Block Thomas's LU and triangular solves
+### Performance bottlenecks
+For a large run (many columns on many CPU cores or GPUs), measured on the retrieval configuration of
+`pydisotest/JAX_throughput.py` (48 streams, 16 layers, 32 Fourier modes, NT corrections, radiances in 48 directions);
+details in `docs/PORT_NOTES.md`.
+* CPUs: none found; throughput grows with the number of cores (see above), at 0.17 s (forward) or 1.05 s (7-parameter
+  Jacobian) of one core per column.
+* GPUs: throughput saturates between batches of 32 and 128 (A100: about 1,250 columns per second forward, 280
+  Jacobians), bound by batched linear algebra on small matrices. Block Thomas's LU and triangular solves
   on 48 x 48 blocks take about 40% of the time, the eigen step about a third (cuSOLVER's Jacobi `eigh` on 24 x 24
   blocks 25%), and layout transposes around these calls about 10%. The vendor routines stream every stage through
   memory, so the GPU reaches a few percent of its float64 peak.
-* Jacobians (forward mode, 7 columns) take 4.4 times the forward model on the GPU and 6 times on a CPU core, about half
-  of it in the derivatives of the eigen step.
-* Memory grows with batch x number of layers (a 7-column Jacobian of 128 columns: 23 GB), but throughput saturates
-  first, so a smaller batch costs little.
-* Compilation is paid once per configuration and process (5 to 20 s on one CPU core, under a second from the persistent
-  cache), so it matters only for runs with many configurations, e.g. columns grouped by many numbers of layers.
+* Jacobians (forward mode, 7 parameters) take 4.4 times the forward model on the GPU and 6 times on a CPU core,
+  about half of it in the derivatives of the eigen step.
 
 Work in progress:
 * Custom GPU kernels (Triton, through Pallas) for block Thomas (all layers in one kernel, the blocks kept on chip) and
   for the eigen step (Cholesky and Jacobi on chip), swappable with the JAX implementation: estimated 20% to 35% faster
-  at large batches and more at batch 1 (not yet measured). With them, a derivative rule for the whole eigen step,
-  which would replace the triangular solves of its tangents by matrix products.
+  at large batches and more at batch 1. With them, a derivative rule for the whole eigen step, which would replace
+  the triangular solves of its tangents by matrix products.
 * float32 with the eigenproblems in float64 (branch `f32`, deferred): 20% to 36% faster on an A100 at batches of 32
   or more, radiances within 1e-4 of float64; it matters most on GPUs with slow float64.
 
@@ -127,13 +160,14 @@ Work in progress:
   quadrature node) use a pseudo-inverse in the eigenbasis instead of an SVD pseudo-inverse.
 * The `cache_asso_leg` argument is removed (it never changed the results).
 * Outputs are JAX arrays; scalar outputs, such as the Fourier error, are 0-d arrays.
-* `subroutines.exprel` is added. `blackbody_contrib_to_BCs` and `generate_s_poly_coeffs`, which integrate with SciPy,
-  remain NumPy functions which JAX cannot trace.
+* Added `subroutines.exprel`.
+* `blackbody_contrib_to_BCs` and `generate_s_poly_coeffs`, which integrate with SciPy, remain NumPy functions that JAX
+  cannot trace (*swap to other integration methods?*).
 
 ## Tests and examples
 With PyTest and PythonicDISORT 2.0.1 installed (`pip install ".[pytest]"`), run `pytest` in the `pydisotest` directory.
-The tests of PythonicDISORT, against a F2PY-wrapped Stamnes' DISORT (version 4.0.99) and on identities, run unchanged
-(their Jupyter Notebooks, which double up as examples, are those of PythonicDISORT). The tests `JAX_*_test.py` add:
+The tests of PythonicDISORT are included, with their Jupyter Notebooks, which double as examples. The tests
+`JAX_*_test.py` add:
 * `JAX_reference_test.py`: every output against PythonicDISORT, of which JAXDISORT is a port, over random
   configurations of every feature combination;
 * `JAX_autodiff_test.py`: forward- and reverse-mode derivatives against finite differences and each other;
@@ -144,12 +178,12 @@ The tests of PythonicDISORT, against a F2PY-wrapped Stamnes' DISORT (version 4.0
 traced under `jax.jit` or `jax.vmap` and check it against the eager evaluation;
 `pytest --jaxdisort-mode=bench` times every call of the tests (the solve and an evaluation of its outputs) against
 PythonicDISORT, both eager and compiled as one `jax.jit` function of its float inputs. The traced modes compile one
-program per evaluation of every call, thousands in all, since the tests sweep shapes and options; `conftest.py` keeps
-them in a persistent cache (`~/.cache/jaxdisort_compilation`, or `$JAXDISORT_COMPILATION_CACHE`), which speeds up
-reruns until the code changes.
+program per evaluation of every call, thousands in all since the tests sweep shapes and options, and so take a while;
+`conftest.py` keeps them in a persistent cache (`~/.cache/jaxdisort_compilation`, or `$JAXDISORT_COMPILATION_CACHE`)
+for faster reruns.
 
 # Installation
-* By cloning repository: `pip install .` in the `JAXDISORT` directory (CPU), or `pip install ".[cuda13]"` for NVIDIA GPUs
+* By cloning the repository: `pip install .` in the `JAXDISORT` directory (CPU), or `pip install ".[cuda13]"` for NVIDIA GPUs
   (see the [JAX installation guide](https://docs.jax.dev/en/latest/installation.html) for other platforms).
 
 ## Requirements to run JAXDISORT
@@ -161,14 +195,15 @@ reruns until the code changes.
 
 ## Compatibility
 JAXDISORT runs wherever JAX runs, on CPUs and, with the corresponding JAX installation, on GPUs.
-It is written and verified in double precision. GPUs with fast double precision (e.g. NVIDIA A100 and H100) suit it
-best. On GPUs, JAX's default eigensolver for small matrices (cuSOLVER's Jacobi method) is slightly less accurate than
-LAPACK: near conservative scattering, radiances on a GPU can differ from those on a CPU by about 1e-9 relative.
+GPUs with efficient double precision (e.g. NVIDIA A100 and H100) suit it best. On GPUs, JAX's default eigensolver for
+small matrices (cuSOLVER's Jacobi method) is slightly less accurate than LAPACK: near conservative
+scattering, radiances on a GPU can differ from those on a CPU by about 1e-9 relative.
 
-# Acknowledgements
-
-I acknowledge funding from NSF through the Learning the Earth with Artificial intelligence and Physics (LEAP) 
-Science and Technology Center (STC) (Award #2019625) under which this package was initially created.
+# Verification
+This port was written by Claude Opus 5.5. It is verified by the test suite (see *Tests and examples*: every test of
+PythonicDISORT, every output against PythonicDISORT, derivatives against finite differences), not yet by human review
+of the code, which I will do over time; JAXDISORT is a work in progress. Opus' work and my decisions are logged in
+`docs/PORT_NOTES.md`.
 
 # References
 1) Ho, Dion J. X. 2024. *PythonicDISORT: A Python reimplementation of the Discrete Ordinate Radiative Transfer package DISORT.* Journal of Open Source Software, 9(103), 6442. https://doi.org/10.21105/joss.06442.
