@@ -9,8 +9,9 @@ from functools import lru_cache
 
 
 # ---------------------------------------------- Precision-dependent constants ----------------------------------------------
-# JAXDISORT computes in double precision (see `__init__.py`); these thresholds are tuned for it.
-_DTYPE = jnp.float64
+# This version of JAXDISORT computes in single precision, except its eigenproblems (see `__init__.py`); these thresholds
+# are tuned for it.
+_DTYPE = jnp.float32
 _SHORTCUT_THRESHOLD = 1e-8          # |omega * weighted Legendre coefficient| at or below which a (mode, layer) pair does not scatter
 _RESONANCE_THRESHOLD = 1e-8         # |eigenvalue + 1 / mu0| below which the particular solution is resonant
 _IOTS_NEAR_SINGULAR = 0.01          # |1 - mu * rate| below which the integration of the source function uses `exprel`
@@ -775,7 +776,7 @@ def _safe_sqrt(x):
 def _int_powers(x, K):
     """The powers 0 to ``K - 1`` of ``x``, stacked along a new leading axis, by repeated multiplication,
     so that their derivatives are finite where ``x`` is 0."""
-    return jnp.stack([lax.integer_pow(jnp.asarray(x, dtype=_DTYPE), k) for k in range(K)])
+    return jnp.stack([lax.integer_pow(jnp.asarray(x), k) for k in range(K)])
 
 
 

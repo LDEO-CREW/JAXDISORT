@@ -49,8 +49,8 @@ def _asso_leg_table_by_offset(x, NFourier, NLeg):
     (zero if m + r >= NLeg), so that `table[m, :NLeg - m, :]` holds all the degrees of order m.
     The functions of even r are even in `x` and those of odd r are odd.
     """
-    c1, c2, diag_factors, first_step = _asso_leg_recurrence_coeffs(NFourier, NLeg)
-    x = jnp.asarray(x, dtype=_DTYPE)
+    x = jnp.asarray(x)  # Computed in the precision of `x`: double in the eigenproblems
+    c1, c2, diag_factors, first_step = (jnp.asarray(c, x.dtype) for c in _asso_leg_recurrence_coeffs(NFourier, NLeg))
     # The powers of sqrt(1 - x^2) are taken such that their derivatives are finite at x = +-1
     table_0 = diag_factors * _int_powers(_safe_sqrt(1 - x**2), NFourier)               # (NFourier, Nx)
     if NLeg == 1:
@@ -159,6 +159,8 @@ def _gen_and_part_sols_kernel(
 ):
     """The computation of `_solve_for_gen_and_part_sols`, for the Fourier modes below `NFourier_scat`; the modes
     from `NFourier_scat` on take the no-scattering shortcut. Returns its outputs and a dictionary of diagnostics.
+    It computes in double precision, as Stamnes' DISORT does its eigenproblems and the particular solutions for the beam:
+    in single precision the eigenvalues lose too much accuracy (refer to `docs/PORT_NOTES.md`). The outputs are in `_DTYPE`.
 
     Notable internal variables of _gen_and_part_sols_kernel
     |       Variable      |             Type / Shape               |
@@ -176,17 +178,24 @@ def _gen_and_part_sols_kernel(
     ########################### Refer to section 3.3.2 of the Comprehensive Documentation  #####################################
     NQuad = 2 * N
     S = NFourier_scat
-    mu_arr_pos, W = Gauss_Legendre_quad(N)
+    f64 = jnp.float64  # NumPy constants are also converted explicitly, else they are rounded to single precision
+    scaled_omega_arr, weighted_scaled_Leg_coeffs, mu0, I0_div_4pi = (
+        jnp.asarray(x, f64) for x in (scaled_omega_arr, weighted_scaled_Leg_coeffs, mu0, I0_div_4pi)
+    )
+    if there_is_beam_source:
+        scaled_mu0_arr = jnp.asarray(scaled_mu0_arr, f64)
+    mu_arr_pos, W = (jnp.asarray(x, f64) for x in Gauss_Legendre_quad(N))
     M_inv = 1 / mu_arr_pos
 
     # Initialization: every pair takes the no-scattering shortcut (trivial diagonalization) until it is overwritten
     # --------------------------------------------------------------------------------------------------------------------------
     G_trivial = np.zeros((NQuad, NQuad))
     G_trivial[:N, N:] = G_trivial[N:, :N] = np.eye(N)
-    K_trivial = np.concatenate([-M_inv, M_inv])
+    G_trivial = jnp.asarray(G_trivial, f64)
+    K_trivial = jnp.concatenate([-M_inv, M_inv])
     G_collect = jnp.broadcast_to(G_trivial, (NFourier, NLayers, NQuad, NQuad))
     K_collect = jnp.broadcast_to(K_trivial, (NFourier, NLayers, NQuad))
-    B_collect = jnp.zeros((NFourier, NLayers, NQuad)) if there_is_beam_source else None
+    B_collect = jnp.zeros((NFourier, NLayers, NQuad), f64) if there_is_beam_source else None
     G_inv_collect_0 = jnp.broadcast_to(G_trivial, (NLayers, NQuad, NQuad)) if there_is_iso_source else None
 
     if there_is_beam_source:
@@ -214,10 +223,10 @@ def _gen_and_part_sols_kernel(
         omega_times_Leg_S = jnp.swapaxes(omega_times_Leg[:, :S, :], 0, 1)                        # (S, NLayers, NLeg)
         apb = ((2 * M_inv[:, None]) * (omega_times_Leg_S[:, :, None, 0::2] * jnp.swapaxes(asso_leg_even, 1, 2)[:, None])) @ (
             asso_leg_even * W
-        )[:, None] - np.diag(M_inv)                                                              # (S, NLayers, N, N)
+        )[:, None] - jnp.diag(M_inv)                                                             # (S, NLayers, N, N)
         amb = ((2 * M_inv[:, None]) * (omega_times_Leg_S[:, :, None, 1::2] * jnp.swapaxes(asso_leg_odd, 1, 2)[:, None])) @ (
             asso_leg_odd * W
-        )[:, None] - np.diag(M_inv)
+        )[:, None] - jnp.diag(M_inv)
         # --------------------------------------------------------------------------------------------------------------------------
 
         # Diagonalization of coefficient matrix (refer to section 3.4 of the Comprehensive Documentation)
@@ -226,7 +235,7 @@ def _gen_and_part_sols_kernel(
         # apb @ amb = diag(1/t) X_e X_o diag(t). X_o is positive definite for physical phase functions, so with its
         # Cholesky decomposition X_o = L L^T the eigenpairs of apb @ amb are those of the symmetric L^T X_e L:
         # eigenvalues K^2 and eigenvectors diag(1/t) L^-T V (Stamnes, Tsay & Nakajima 1988, JQSRT 39, 415).
-        t = np.sqrt(W * mu_arr_pos)
+        t = jnp.sqrt(W * mu_arr_pos)
         scaling = -t[:, None] / t[None, :]
         X_o = scaling * amb
         X_e = scaling * apb
@@ -314,4 +323,4 @@ def _gen_and_part_sols_kernel(
         asso_leg_table,
         omega_times_Leg * no_shortcut.T[:, :, None],
     )
-    return outputs, diagnostics
+    return jax.tree_util.tree_map(lambda x: x.astype(_DTYPE), outputs), diagnostics

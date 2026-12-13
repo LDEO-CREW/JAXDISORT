@@ -8,7 +8,7 @@ arguments and measurements that support them, and its status, for later work on 
 | Stage | Content | Status |
 |---|---|---|
 | Stage 1, Part 1 (`main`) | Feature-for-feature float64 port; traceable by `jit`/`vmap`/`grad`; GPU | Complete (2026-12-12, commit 75754f9; see Verification) |
-| Stage 1, Part 2 (branch `f32`) | float32 version, thresholds and tolerances re-tuned against Stamnes' FORTRAN DISORT (single precision, via pyDISORT), and the float64 study | Next, in a later session, on the user's go-ahead (see *Part 2 preparation*) |
+| Stage 1, Part 2 (branch `f32`) | float32 version, thresholds and tolerances re-tuned against Stamnes' FORTRAN DISORT (single precision, via pyDISORT), and the float64 study | Explored 2026-12-13, then deferred by the user (see *Part 2 exploration*) |
 | Stage 2 | Retrieval-specific version: top-of-atmosphere radiances only, adaptive layer splitting and merging, the retrieval machinery | Most likely on Part 1, to be confirmed |
 
 ## Decisions (2026-12-12)
@@ -250,3 +250,55 @@ Starts on the user's go-ahead, in a later session. Plan: `~/.claude/plans/` (the
 - **Process**: the user's code guidelines (`~/.claude/CLAUDE.md`, "How I want code written"); optimizations and
   precision trade-offs are listed with measured gains and output changes for the user to pick; ask when uncertain.
 
+## Part 2 exploration (2026-12-13; deferred)
+
+The user deferred the float32 version: of importance, since GPUs with fast double precision are rare and growing rarer,
+but not immediately; Stage 2 builds on Part 1. This branch holds the candidate below. Scripts and results (npz, json):
+`~/ext/f32study` (`SUMMARY.md`).
+
+**Reference.** Stamnes' DISORT 4.0.99, single precision, built from pyDISORT (`~/ext/pyDISORT`; conda env
+`~/.conda_envs/fdisort` with gfortran; importable from the venv through `~/ext/disort_so`; driver
+`~/ext/disort_driver/fdisort.py`). It reproduces the cached Stamnes results. It solves its eigenproblems (`ASYMTX`) and
+the particular solutions for the beam (`UPBEAM`) in double precision, the boundary-value problem (`SGBCO`/`SGBSL`) in
+single precision.
+
+**Plain float32 fails on the GPU**: at the retrieval configuration (16 columns) the TOA radiances are 3% to 33% off,
+one column NaN. Two causes:
+- TF32: JAX computes float32 matrix products in TensorFloat-32 on the A100 by default (about 1e-3).
+- The eigenproblems: K^2 spans up to 11 orders of magnitude (mode 0 near omega = 1: 6.5e-7 to 1.7e5 at 48 streams). In
+  float32, cuSOLVER's Jacobi method errs by 4e-3 in modes >= 1 (84 times the value of mode 0's smallest), QR by 15%
+  (2e4 times); LAPACK on the CPU by 6e-6 (0.73 times). Reversing the order of the nodes makes all of them worse. Every
+  mode needs double precision, not only mode 0.
+
+**Candidate** (this branch): x64 off; `jax_explicit_x64_dtypes = "allow"` and `jax_default_matmul_precision = "highest"`
+on import; `_gen_and_part_sols_kernel` in float64 (inputs and NumPy constants converted explicitly, outputs in
+float32); `_process_tau` compares `tau` in float32.
+- TOA radiances 3e-6 to 9e-5 relative to float64 (DISORT: 4e-6 to 4e-5; float32-rounded inputs alone: <= 8e-7);
+  7-direction Jacobians 3e-5 to 3e-4 of each column's largest value, up to 2e-2 in weakly sensitive directions.
+- Against PythonicDISORT, the 40 random configurations: <= 4e-5. The comparisons with Stamnes' DISORT (1-9, 15) pass.
+- Block Thomas in float32: backward error <= 0.44 epsilon (sgbsv's: 6), forward error as LAPACK's sgbsv (mode 0
+  <= 6e-5, modes >= 1 <= 1.1e-6); neither refinement nor a pivoted block LU is needed.
+- Inherent limits, shared by the single-precision DISORT: near a resonance away from a node (an eigenvalue within about
+  1e-4 of 1/mu0) the beam's particular solution cancels a homogeneous term (5e-4 in test I's configuration); near
+  omega = 1, 1 - omega has few digits (6% at 1 - omega = 1e-6): radiances are unaffected, but the derivatives with
+  respect to omega differ by 1.4e-2 between GPU and CPU at omega = 0.99999.
+
+**Speed** (A100, retrieval configuration, columns/s, forward / 7-direction Jacobian), float64 -> candidate: 16 layers,
+batch 1: 115 / 67 -> 127 / 71; batch 32: 865 / 253 -> 1048 / 306; batch 128: 1223 / 268 -> 1516 / 323 (Jacobian peak
+23.4 -> 17.6 GB). 32 and 64 layers: +17% to +36% at batch >= 32, +3% to +10% at batch 1. GPU time at batch 256: float64
+202 ms (eigenproblems 85, block Thomas 82), candidate 163 ms (eigenproblems, float64, 86, i.e. 53%; block Thomas 55):
+the float64 eigen step caps the gain (pure float32, inaccurate: +53% / +67%). "highest" costs 2% to 4%. CPU (12
+threads): -4% to -21% time. Hardware (datasheets): A100 FP64 9.7 TFLOPS, FP32 19.5 (1:2); A40 FP32 37.4, FP64 about
+0.58 (1:64, a third-party figure).
+
+**To finish, when resumed.**
+- Thresholds: all keep their float64 values (the float64 eigen step keeps `_SHORTCUT_THRESHOLD` and
+  `_RESONANCE_THRESHOLD` meaningful; mu0 at or near a node measured fine) except `_FOURIER_ERROR_FLOOR`, 1e-8 -> 1e-6
+  (the noise floor of DISORT's `disotest`).
+- Test tolerances (largest measured error): identity checks 1e-11 -> 1e-4 (2.3e-5); finite-difference checks with step
+  1e-3, tolerance 1e-2 (4.5e-4); antiderivative references by a 256-point Gauss-Legendre rule per layer, since
+  `quad_vec` cannot converge on float32 integrands, and "just inside a layer" taken in float32 (1.3e-5); against
+  PythonicDISORT 1e-10 -> 1e-4 (4e-5); dot-product test 2.5e-7. Float32 artifacts of the tests: `exprel` arguments
+  beyond float32's exponent range, the radii of the plane-parallel limit, exact comparisons with float64 constants,
+  finite differences of the retrieval configuration that step omega past 1. The jit and vmap modes were not run.
+- Decision pending: the two process-wide JAX settings, or the same scoped to JAXDISORT's functions.

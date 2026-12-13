@@ -422,7 +422,8 @@ def jaxdisort(
         """Checks the `tau` and `tau_derivative_order` of an output function, where `tau` is not traced;
         returns the layer indices and delta-scaled `tau` for the evaluation grid `tau`.
         """
-        if _is_concrete(tau, tau_arr) and not (np.all(np.asarray(tau) >= 0) and np.all(np.asarray(tau) <= np.asarray(tau_arr)[-1])):
+        # Compared in the precision of `tau_arr`, to which `tau` is rounded
+        if _is_concrete(tau, tau_arr) and not (np.all(np.asarray(tau, dtype=_DTYPE) >= 0) and np.all(np.asarray(tau, dtype=_DTYPE) <= np.asarray(tau_arr)[-1])):
             raise ValueError("tau input outside the tau range specified for the atmosphere (check `tau_arr`).")
         if tau_derivative_order is True or tau_derivative_order not in (-1, 0, 1):
             raise ValueError("`tau_derivative_order` must be -1 (antiderivative), 0 or 1 (derivative).")
