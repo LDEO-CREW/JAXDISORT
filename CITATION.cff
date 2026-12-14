@@ -4,9 +4,9 @@
 cff-version: 1.2.0
 title: JAXDISORT
 message: >-
-  If you use this software, please cite it using the
-  metadata from this file. Please also cite the JOSS paper
-  of PythonicDISORT, of which JAXDISORT is a port:
+  If you use JAXDISORT, please cite the JOSS paper of
+  PythonicDISORT, of which JAXDISORT is a port (the
+  mathematics is largely PythonicDISORT's):
   https://doi.org/10.21105/joss.06442
 type: software
 authors:
@@ -32,4 +32,19 @@ keywords:
   - JAX
   - Automatic Differentiation
 license: MIT
-date-released: 2023-05-30
+date-released: 2026-12-14
+preferred-citation:
+  type: article
+  title: >-
+    PythonicDISORT: A Python reimplementation of the Discrete
+    Ordinate Radiative Transfer package DISORT
+  authors:
+    - given-names: Dion J. X.
+      family-names: Ho
+      orcid: 'https://orcid.org/0009-0000-5829-5081'
+  journal: Journal of Open Source Software
+  volume: 9
+  issue: 103
+  start: 6442
+  year: 2024
+  doi: 10.21105/joss.06442
