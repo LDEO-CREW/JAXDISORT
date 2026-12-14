@@ -6,10 +6,10 @@
 # -- Project information -----------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
 
-project = 'Pythonic DISORT'
-copyright = '2023, HO Jia Xu Dion'
+project = 'JAXDISORT'
+copyright = '2026, HO Jia Xu Dion'
 author = 'Dion HO Jia Xu'
-release = '2.0.1'
+release = '0.1.0'
 
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
@@ -18,10 +18,7 @@ import sys, os
 
 sys.path.append(os.path.abspath('../src'))
 
-extensions = [
-    'sphinx.ext.napoleon',
-    'nbsphinx'
-]
+extensions = ['sphinx.ext.napoleon']
  
 napoleon_google_docstring = False
 napoleon_numpy_docstring = True

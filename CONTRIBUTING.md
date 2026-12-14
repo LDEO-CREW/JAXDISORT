@@ -15,7 +15,7 @@ Thanks for contributing — improvements to correctness, performance, docs, and 
 - [Reporting bugs](#reporting-bugs)
 - [Requesting changes](#requesting-changes)
 - [Contributing code](#contributing-code)
-- [Improving documentation and notebooks](#improving-documentation-and-notebooks)
+- [Improving documentation](#improving-documentation)
 - [License](#license)
 
 ## Getting set up
@@ -41,7 +41,7 @@ source .venv/bin/activate
 
 3) Install the project in editable mode.
 
-- Minimal runtime deps (installs `numpy` + `scipy`)  
+- Minimal runtime deps (installs `numpy`, `scipy` and `jax`)  
   ```bash
   pip install -e .
   ```
@@ -49,11 +49,6 @@ source .venv/bin/activate
 - Dev/test deps (adds `pytest` and PythonicDISORT 2.0.1, the reference of `JAX_reference_test.py`)  
   ```bash
   pip install -e ".[pytest]"
-  ```
-
-- Notebook/example deps (adds `jupyter`, `notebook`, `matplotlib`)  
-  ```bash
-  pip install -e ".[notebook_dependencies]"
   ```
 
 ## Running tests
@@ -65,10 +60,9 @@ Run them like this:
 ```bash
 pip install -e ".[pytest]"
 cd pydisotest
-pytest
+pytest                            # JAX_*_test.py except JAX_reference_test.py, as GitHub Actions
+pytest --jaxdisort-tests=all      # every test; --jaxdisort-tests=reference adds only JAX_reference_test.py
 ```
-
-Some of the deeper verification work (notably the later parts of the big documentation notebook) compares against a **wrapped Fortran DISORT** or equivalent. If you don’t have that locally, you can still run most tests and contribute meaningfully — just call it out in your PR.
 
 ## Reporting bugs
 
@@ -80,7 +74,7 @@ Before opening a new issue:
 When you open an issue, include:
 - What you expected vs what happened.
 - A minimal script or notebook cell that reproduces it.
-- Your environment: OS, Python version, numpy/scipy versions.
+- Your environment: OS, Python version, numpy/scipy/jax versions, CPU or GPU.
 - If relevant: number of layers, number of streams, phase function choice, boundary conditions, and any unusual parameter ranges.
 
 ### Security
@@ -125,16 +119,15 @@ There’s no strict formatter enforced in this repo. Aim for:
 - Clear variable names (this is math-heavy code; clarity beats cleverness)
 - Docstrings for user-facing functions
 
-## Improving documentation and notebooks
+## Improving documentation
 
-The docs are hosted on Read the Docs, and the repository includes a comprehensive Jupyter notebook (`docs/Pythonic-DISORT.ipynb`) that serves as extended documentation, derivations, and verification.
+The mathematics is documented in PythonicDISORT's Jupyter Notebook (https://pythonic-disort.readthedocs.io/en/latest/Pythonic-DISORT.html), and the usage and differences from PythonicDISORT in the README. Sphinx builds the docstrings into HTML:
 
-If you edit notebooks or examples, please:
-- Keep outputs deterministic (avoid random seeds unless fixed).
-- Prefer smaller, faster-running cells when possible.
-- If you add a new example, explain the physical meaning of inputs/outputs.
-
-For local builds of the Sphinx docs (if you’re editing them), install whatever the docs build requires (often `sphinx`/`nbsphinx` plus the notebook extras), then build from the repo root. If you’re unsure, open a PR and we’ll help you get it building.
+```bash
+pip install -r docs/requirements.txt
+cd docs
+make html   # output in docs/_build/html
+```
 
 ## License
 

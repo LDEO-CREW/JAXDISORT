@@ -9,7 +9,7 @@ import pytest
 # ======================================================================================================
 # One layer with haze-L scattering, a direct beam and a black surface. The results of Stamnes' DISORT
 # at the test points of `disotest.f90`, the top and bottom of the atmosphere and random test points are saved by
-# `4_test.ipynb`.
+# PythonicDISORT's `4_test.ipynb`.
 
 Leg_coeffs_ALL = np.array([1,
                            2.41260, 3.23047, 3.37296, 3.23150, 2.89350, 

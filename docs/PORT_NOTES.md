@@ -121,7 +121,7 @@ user chose plain block Thomas since such errors are far below what radiances nee
   eigensolver would bring them to 9e-12 at 3% (Jacobians) to 16% (forward) of the throughput. The user kept the default
   as long as intensities stay accurate to 1% (2026-12-12); `JAX_gpu_test.py` bounds GPU against CPU by 1e-7, about the
   accuracy of Stamnes' single-precision DISORT.
-- **Gate D, GPU** (`bench/columns.py`, retrieval configuration, A100-SXM4-40GB, idle machine, 2026-12-12, before the
+- **Gate D, GPU** (`JAX_throughput.py`, retrieval configuration, A100-SXM4-40GB, idle machine, 2026-12-12, before the
   optimizations below): forward 46 columns/s at batch 1, 260 at 8, 709 at 32, 847 at 64, 997 at 128, 1073 at 256
   (peak 30 GB); 7-column forward-mode Jacobians 32, 117, 154, 160 at 64 (peak 20 GB), out of memory from 128.
   PythonicDISORT: 0.25 s per forward.
@@ -152,7 +152,7 @@ user chose plain block Thomas since such errors are far below what radiances nee
   the Legendre recurrence unrolled 32 times (one column on the GPU 21 to 9 ms; -5% at batch 256; 1 line). Measured and
   rejected: the dense boundary-condition solve (CPU 2 times slower, GPU out of memory at batch 256) and XLA's CUDA graphs
   off (8% slower).
-- **GPU scaling after these** (`bench/columns.py`, A100, forward / 7-column Jacobian in columns per second): 16 layers
+- **GPU scaling after these** (`JAX_throughput.py`, A100, forward / 7-column Jacobian in columns per second): 16 layers
   113 / 67 at batch 1, 1046 / 252 at 32, 1223 / 268 at 128 (23 GB), forward 1264 at 256; 32 layers 69 / 38, 568 / 129,
   forward 634 at 256; 64 layers 39 / 25, 295 / 65, forward 313 at 128. Throughput scales as 1 / NLayers and saturates
   from batch 32 to 128; memory grows with batch x NLayers. The remaining ceiling is cuSOLVER's and cuBLAS's batched
@@ -203,7 +203,7 @@ same launches run with little work each, and the GPU is mostly idle.
   wrapper), so the `custom_jvp` rule and the tests are unchanged; float64, and float32 for Part 2 (check Triton's
   float64 support for `tl.dot`, or use broadcast-and-sum products). Accuracy at least as good as now: block Thomas
   passes `JAX_banded_solver_test.py`; the eigensolver matches cuSOLVER's Jacobi (residual 1.1e-14 of the norm) or
-  better (LAPACK 1.4e-15). Acceptance: the eager, jit and vmap suites, `JAX_gpu_test.py`, and `bench/columns.py`
+  better (LAPACK 1.4e-15). Acceptance: the eager, jit and vmap suites, `JAX_gpu_test.py`, and `JAX_throughput.py`
   against the JAX implementation.
 
 **Integration.**
@@ -245,7 +245,7 @@ Starts on the user's go-ahead, in a later session. Plan: `~/.claude/plans/` (the
   - cuSOLVER's Jacobi eigensolver in float32 on the GPU (in float64 it made GPU radiances differ from the CPU's by
     up to 7e-10).
 - **float64 study** (both branches): FP64:FP32 rates of the hardware (A100 against A40-class GPUs, from NVIDIA's
-  datasheets); what x64 changes inside JAX; measured throughput and memory (`bench/columns.py`, GPU profiles as in
+  datasheets); what x64 changes inside JAX; measured throughput and memory (`JAX_throughput.py`, GPU profiles as in
   *Verification*); float32 radiances and Jacobians against float64 at the retrieval configuration.
 - **Process**: the user's code guidelines (`~/.claude/CLAUDE.md`, "How I want code written"); optimizations and
   precision trade-offs are listed with measured gains and output changes for the user to pick; ask when uncertain.

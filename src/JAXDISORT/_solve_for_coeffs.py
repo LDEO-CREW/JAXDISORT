@@ -28,8 +28,9 @@ def _solve_for_coeffs(
     of the general solution to the system of ordinary differential equations for each Fourier mode.
     Returns the coefficients.
     This function is wrapped by the `_assemble_intensity_and_fluxes` function.
-    See the Jupyter Notebook, especially section 3, for documentation, explanation and derivation.
-    The labels in this file reference labels in the Jupyter Notebook, especially sections 3 and 4.
+    See PythonicDISORT's Jupyter Notebook (the Comprehensive Documentation), especially section 3, for documentation,
+    explanation and derivation.
+    The labels in this file reference labels in that notebook, especially sections 3 and 4.
     The computation is the jitted `_coeffs_kernel`; this wrapper raises `numpy.linalg.LinAlgError` where the inputs are
     not traced and the system is singular, as PythonicDISORT does. Whether there is a beam or an isotropic source
     is read from whether `B_collect` and `mathscr_v_coeffs` are `None`.

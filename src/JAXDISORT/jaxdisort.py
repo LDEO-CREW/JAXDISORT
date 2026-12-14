@@ -53,13 +53,13 @@ def jaxdisort(
     ``jax.grad``, ``jax.jacfwd`` and ``jax.jacrev``. Wrap the call to ``jaxdisort`` and the evaluation of its output
     functions in the function that is transformed; the output functions themselves cannot be returned from ``jax.jit``.
     Input checks and warnings apply only to values which are not traced.
-    Refer to the ``*_test.ipynb`` Jupyter Notebooks in the ``pydisotest`` directory for examples of use.
+    Refer to the README for examples of use.
 
         See https://pythonic-disort.readthedocs.io/en/latest/Pythonic-DISORT.html#1.-USER-INPUT-REQUIRED:-Choose-parameters
         for a more detailed explanation of each parameter.
         See https://pythonic-disort.readthedocs.io/en/latest/Pythonic-DISORT.html#2.-PythonicDISORT-modules-and-outputs
         for a more detailed explanation of each output.
-        The notebook also has numerous examples of this function being called.
+        That notebook also has numerous examples of PythonicDISORT's ``pydisort``, which has the same interface.
 
     Parameters
     ----------

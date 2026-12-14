@@ -8,8 +8,8 @@ import pytest
 # Test Problem 8:  Absorbing / Isotropic-Scattering Medium With Two Computational Layers
 # ======================================================================================================
 # 8a to 8c and 8ARTS_B are compared against the results of Stamnes' DISORT at the test points of `disotest.f90`
-# (8ARTS_B: none), the top and bottom of the atmosphere and random test points, which `8_test.ipynb` saves;
-# 8ARTS_A against ARTS.
+# (8ARTS_B: none), the top and bottom of the atmosphere and random test points, which PythonicDISORT's `8_test.ipynb`
+# saves; 8ARTS_A against ARTS.
 
 cases = {  # tau_arr, omega_arr
     "8a": (np.array([0.25, 0.5]), np.array([0.5, 0.3])),

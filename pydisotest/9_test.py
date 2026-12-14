@@ -8,8 +8,8 @@ import pytest
 # Test Problem 9:  General Emitting / Absorbing / Scattering Medium with Every Computational Layer Different
 # ======================================================================================================
 # Compared against the results of Stamnes' DISORT at the test points of `disotest.f90`, the top and bottom of the
-# atmosphere and random test points, which `9_test.ipynb` saves. In 9corrections Stamnes' DISORT uses 4 times as many
-# streams.
+# atmosphere and random test points, which PythonicDISORT's `9_test.ipynb` saves. In 9corrections Stamnes' DISORT uses
+# 4 times as many streams.
 
 tau_arr = np.array([np.sum(np.arange(i + 2)) for i in range(6)], dtype=float)  # Six layers of different thicknesses
 omega_arr = 0.6 + np.arange(1, 7) * 0.05

@@ -1,25 +1,12 @@
-.. PythonicDISORT documentation master file, created by
-   sphinx-quickstart on Tue Apr 18 10:49:27 2023.
-   You can adapt this file completely to your liking, but it should at least
-   contain the root `toctree` directive.
+Documentation for JAXDISORT package
+===================================
+JAXDISORT is the JAX port of PythonicDISORT. The mathematics, inputs and outputs are documented in PythonicDISORT's
+Jupyter Notebook, https://pythonic-disort.readthedocs.io/en/latest/Pythonic-DISORT.html, and its differences from
+PythonicDISORT in the README, https://github.com/LDEO-CREW/JAXDISORT.
 
-Documentation for PythonicDISORT package
-========================================
-Installation: `pip install PythonicDISORT`
-
-Modules (Basic Documentation)
-=============================
+Modules
+=======
 .. toctree::
    :maxdepth: 4
-   
-   source/PythonicDISORT
-   
-Jupyter Notebook (Comprehensive Documentation)
-==============================================
-It is highly recommended that new users read the non-optional parts of sections 1 and 2.
 
-.. toctree::
-   :maxdepth: 4
-   
-   Pythonic-DISORT
-  
+   source/JAXDISORT

@@ -80,14 +80,15 @@ def _pydisort(Leg_coeffs_all, **kwargs):
 def test_PS_vs_Stamnes_DISORT(case):
     # Stamnes' DISORT (single precision) with DO_PSEUDO_SPHERE = TRUE, EARTH_RADIUS = `earth_radius`, H_LYR =
     # `altitudes`, a Lambertian surface and USRANG = TRUE, at the top and bottom of the atmosphere and random test
-    # points (`PS_test.ipynb`); in case C also at the test points of test problem 16 and in the direction of the beam.
+    # points (PythonicDISORT's `PS_test.ipynb`); in case C also at the test points of test problem 16 and in the
+    # direction of the beam.
     # Stamnes' DISORT always delta-M scales with the moment of degree NSTR, which is zero in cases A and C.
     # Case C is test problem 16 of Stamnes' DISORT, which evaluates only the upward intensities at the top of the
     # atmosphere; here both hemispheres (including the direction of the beam), depths down to the surface and the
     # fluxes are compared too.
     # With delta-M scaling (case B), Stamnes' DISORT attenuates the direct beam with the layer cosines of the
     # delta-scaled atmosphere, whereas PythonicDISORT uses the slant optical depth of the unscaled atmosphere.
-    # The tau-derivative of the net flux is not compared, see `run_disort` in `PS_test.ipynb`.
+    # The tau-derivative of the net flux is not compared, see `run_disort` in PythonicDISORT's `PS_test.ipynb`.
     print()
     solve = {
         "A": lambda **kwargs: _pydisort(Leg_coeffs_all_A, **kwargs),

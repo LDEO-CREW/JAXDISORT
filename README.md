@@ -20,7 +20,9 @@ You may contact me, Dion, through dh3065@columbia.edu.
 
 # Documentation
 The mathematics, inputs and outputs are those of PythonicDISORT: see its documentation,
-https://pythonic-disort.readthedocs.io/en/latest/, and the accompanying Jupyter Notebook `docs/Pythonic-DISORT.ipynb`.
+https://pythonic-disort.readthedocs.io/en/latest/, especially its Jupyter Notebook (the Comprehensive Documentation,
+whose sections the code's comments cite). Sphinx builds the docstrings of JAXDISORT into HTML: `pip install -r
+docs/requirements.txt`, then `make html` in `docs`.
 Please cite the Journal of Open Source Software paper of PythonicDISORT, https://doi.org/10.21105/joss.06442,
 if you use JAXDISORT. The decisions and verification of the port are recorded in `docs/PORT_NOTES.md`.
 
@@ -72,20 +74,26 @@ Inside `jax.jit`, `jax.vmap` and the derivatives the inputs are traced, so:
 * `subroutines.exprel` is added. `blackbody_contrib_to_BCs` and `generate_s_poly_coeffs`, which integrate with SciPy,
   remain NumPy functions which JAX cannot trace.
 
-## Tests and examples
+## Tests
 With PyTest and PythonicDISORT 2.0.1 installed (`pip install ".[pytest]"`), run `pytest` in the `pydisotest` directory.
+By default it runs `JAX_*_test.py` except `JAX_reference_test.py`; `pytest --jaxdisort-tests=reference` adds
+`JAX_reference_test.py` and `pytest --jaxdisort-tests=all` runs every test.
 The tests of PythonicDISORT, against a F2PY-wrapped Stamnes' DISORT (version 4.0.99) and on identities, run unchanged
-(their Jupyter Notebooks, which double up as examples, are those of PythonicDISORT). The tests `JAX_*_test.py` add:
+(the Jupyter Notebooks that saved the results of Stamnes' DISORT in `pydisotest/Stamnes_results` are in
+PythonicDISORT's repository). The tests `JAX_*_test.py` add:
 * `JAX_reference_test.py`: every output against PythonicDISORT, of which JAXDISORT is a port, over random
   configurations of every feature combination;
 * `JAX_autodiff_test.py`: forward- and reverse-mode derivatives against finite differences and each other;
 * `JAX_banded_solver_test.py`: block Thomas against dense LU and `dgbsv` on DISORT systems;
-* `JAX_gpu_test.py` (on a GPU only): the GPU against the CPU, also for batches of columns.
+* `JAX_gpu_test.py` (on a GPU only): the GPU against the CPU, also for batches of columns;
+* `JAX_unit_test.py`: `subroutines.exprel` and the Legendre polynomials against SciPy.
 
 `pytest --jaxdisort-mode=jit` and `pytest --jaxdisort-mode=vmap` repeat every evaluation of every test with the inputs
 traced under `jax.jit` or `jax.vmap` and check it against the eager evaluation;
 `pytest --jaxdisort-mode=bench` times every call of the tests (the solve and an evaluation of its outputs) against
 PythonicDISORT, both eager and compiled as one `jax.jit` function of its float inputs.
+
+GitHub Actions does not run on this branch until its tests are re-tuned to float32 (PORT_NOTES, Part 2).
 
 # Installation
 * By cloning repository: `pip install .` in the `JAXDISORT` directory (CPU), or `pip install ".[cuda13]"` for NVIDIA GPUs
@@ -96,12 +104,7 @@ PythonicDISORT, both eager and compiled as one `jax.jit` function of its float i
 * `numpy >= 2.2`
 * `scipy >= 1.15.0`
 * `jax >= 0.12.1`
-* (OPTIONAL) `pytest >= 6.2.5` and `PythonicDISORT == 2.0.1` (Required to run the tests, see *Tests and examples*)
-
-## (OPTIONAL) Additional requirements to run the Jupyter Notebook
-* `jupyter > 1.0.0`
-* `notebook > 6.5.2`
-* `matplotlib >= 3.6.0`
+* (OPTIONAL) `pytest >= 6.2.5` and `PythonicDISORT == 2.0.1` (Required to run the tests, see *Tests*)
 
 ## Compatibility
 JAXDISORT runs wherever JAX runs, on CPUs and, with the corresponding JAX installation, on GPUs.

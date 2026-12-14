@@ -9,7 +9,7 @@ import pytest
 # ======================================================================================================
 # One layer with Henyey-Greenstein scattering, a direct beam and a black surface. The results of Stamnes' DISORT
 # at the test points of `disotest.f90`, the top and bottom of the atmosphere and random test points are saved by
-# `3_test.ipynb`.
+# PythonicDISORT's `3_test.ipynb`.
 
 cases = {"3a": 1, "3b": 8}  # tau_arr
 omega_arr = 1 - 1e-6  # Reduced from 1 (conservative scattering) which is not implemented

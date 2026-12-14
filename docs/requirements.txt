@@ -1,10 +1,7 @@
-# Requirements for ReadTheDocs, not the PythonicDISORT package
+# Requirements for ReadTheDocs, not the JAXDISORT package
 
 numpy
 scipy
-ipython
-matplotlib
+jax
 sphinx
-nbsphinx
 python_docs_theme
-

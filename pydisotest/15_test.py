@@ -10,8 +10,9 @@ import pytest
 # ======================================================================================================
 # A Rayleigh layer above an aerosol layer, with nearly conservative scattering, a direct beam and each BDRF of
 # Stamnes' DISORT (`BDREF.f`). Compared against the results of Stamnes' DISORT at the test points of `disotest.f90`,
-# the top and bottom of the atmosphere and random test points, which `15_test.ipynb` saves, except in the downward
-# directions at theta0 - 10 to theta0 + 1 degrees from the vertical, theta0 = arccos(mu0) (see `15_test.ipynb`).
+# the top and bottom of the atmosphere and random test points, which PythonicDISORT's `15_test.ipynb` saves, except in
+# the downward directions at theta0 - 10 to theta0 + 1 degrees from the vertical, theta0 = arccos(mu0) (see that
+# notebook).
 # PythonicDISORT is passed each BDRF as a function.
 
 # The phase function moments of degree 1 to 599 of the aerosol of Kokhanovsky (`GETMOM` of `DISOTESTAUX.f`)
