@@ -166,6 +166,16 @@ user chose plain block Thomas since such errors are far below what radiances nee
   s, loading from the persistent compilation cache 0.07 to 0.33 s; with the cache, a process with one function starts
   in 3 to 5 s and holds 0.6 GB (forward, fluxes) or 1.1 GB (Jacobian). One A100 at batch 128 does the work of about 225
   cores (forward) or 315 (Jacobian). Scripts (outside the repository): `~/ext/cpu_scaling`.
+  - Pinning and flags (2026-12-14; retrieval forward at batch 1 / fluxes at batch 8, columns/s in all; same VM;
+    `~/ext/cpu_scaling/pinning`). JAX's CPU LAPACK calls run on SciPy's OpenBLAS, whose threads spin on every CPU by
+    default. XLA and OpenBLAS size their thread pools to the process's CPU affinity, so `taskset -c` to one CPU alone
+    makes the process single-threaded (6 threads, 1.00 core busy, against 108 threads and 10.7 cores unpinned).
+    `--xla_cpu_multi_thread_eigen=false` changes nothing measurable (pinned, 1 process: 5.8 / 1863 with it, 5.9 / 1826
+    without; 6 processes: 32.8 / 11046, 33.2 / 10792; unpinned: 4.6 / 1820 with it, 4.2 / 1616 without).
+    `intra_op_parallelism_threads=1` is not an XLA flag: a bare token, which XLA ignores together with every flag after
+    it. Unpinned processes: 1, 6 and 12 give 4.2 / 1616, 0.2 / about 0 and 0.2 / about 0 in all; with
+    `OPENBLAS_NUM_THREADS=1` alone, 8.1 / 1608 (2.1 cores busy: XLA's own threads), 30.3 / 6449 and 34.1 / 7497. Pinned
+    processes: 5.9 / 1826, 33.1 / 10717 and 39.9 / 12343.
 - **Jacobian profile** (2026-12-13; retrieval configuration, 7 tangents; A100 at batch 128 and one CPU core). XLA
   names a fusion after its root operation (a `copy_bitcast_fusion` can hold the arithmetic of a whole expression) and
   leaves some without metadata, so kernels are attributed by the op names inside each fusion. From forward to Jacobian,

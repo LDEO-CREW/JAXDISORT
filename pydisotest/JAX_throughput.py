@@ -16,7 +16,7 @@ import time
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--device", choices=("cpu", "gpu"), required=True)
-parser.add_argument("--threads", type=int, default=0, help="CPU threads (0: all)")
+parser.add_argument("--threads", type=int, default=0, help="Run on the first N CPUs (0: all)")
 parser.add_argument("--batches", type=int, nargs="+", default=[1, 8, 64, 256])
 parser.add_argument("--NLayers", type=int, default=16)
 parser.add_argument("--repeats", type=int, default=3)
@@ -27,9 +27,7 @@ args = parser.parse_args()
 
 os.environ["JAX_PLATFORMS"] = "cpu" if args.device == "cpu" else "cuda"
 if args.device == "cpu" and args.threads:
-    os.environ["XLA_FLAGS"] = f"--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads={args.threads}"
-    for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
-        os.environ[name] = str(args.threads)
+    os.sched_setaffinity(0, range(args.threads))  # XLA and OpenBLAS size their thread pools to the affinity
 
 import numpy as np  # noqa: E402
 import jax  # noqa: E402
@@ -86,7 +84,7 @@ def timed(function, *inputs):
 
 
 device = jax.devices()[0]
-results = dict(device=str(device), threads=args.threads or os.cpu_count(), NLayers=args.NLayers, eigh=args.eigh, runs=[])
+results = dict(device=str(device), threads=len(os.sched_getaffinity(0)), NLayers=args.NLayers, eigh=args.eigh, runs=[])
 forward = jax.jit(jax.vmap(toa))
 jac = jax.jit(jax.vmap(jacobian, in_axes=(0, 0, 0, None)))
 directions = jnp.asarray(np.random.default_rng(0).normal(size=(Nstate, 2 * args.NLayers)))
