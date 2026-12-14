@@ -25,11 +25,6 @@ classifiers = [
 [project.optional-dependencies]
 cuda13 = ["jax[cuda13]>=0.12.1"]
 pytest = ["pytest >= 6.2.5", "PythonicDISORT==2.0.1"]
-notebook_dependencies = [
-	"jupyter>1.0.0",
-	"notebook>6.5.2",
-	"matplotlib >= 3.6.0",
-]
 
 [project.urls]
 "Homepage" = "https://github.com/LDEO-CREW/JAXDISORT"

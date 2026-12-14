@@ -83,8 +83,9 @@ def _pydisort(NQuad=NQuad, tau_arr=tau_arr, I0=1.3, b_pos=0.3, b_neg=b_neg, **kw
 
 def test_IotS_vs_Stamnes_DISORT():
     # Stamnes' DISORT with USRANG = TRUE (single precision), delta-M scaling and NT corrections, at the top and bottom
-    # of the atmosphere and random test points (`IotS_test.ipynb`). Stamnes' DISORT applies the IMS correction only
-    # within 10 degrees of the polar angle of the beam, whereas PythonicDISORT applies it to every downward direction.
+    # of the atmosphere and random test points (PythonicDISORT's `IotS_test.ipynb`). Stamnes' DISORT applies the IMS
+    # correction only within 10 degrees of the polar angle of the beam, whereas PythonicDISORT applies it to every
+    # downward direction.
     print()
 
     # One layer, Lambertian surface, direct beam

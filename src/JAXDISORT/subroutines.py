@@ -933,30 +933,12 @@ def _poly_tau_derivative(Ncoeffs, coeffs, tau, order):
     return (coeffs @ monomials[:, :, None])[:, :, 0]
 
 
-# ------------------------------------------ Called in tests and test notebooks -------------------------------------------------
-
-def _add_random_test_points(umu, phi, utau, tau_BoA, case):
-    """Adds the top and bottom (``tau_BoA``) of the atmosphere, 8 random polar angles, 4 random azimuthal angles and
-    4 random optical depths to the test points (``umu``, ``phi``, ``utau``) at which the ``*_test`` Jupyter Notebooks
-    compare PythonicDISORT against Stamnes' DISORT. The random numbers are seeded by the name of the test ``case``.
-    Returns the three arrays, with ``umu`` and ``utau`` in increasing order as Stamnes' DISORT requires.
-    """
-    rng = np.random.default_rng(list(case.encode()))
-    utau = np.concatenate([utau, [0, tau_BoA], rng.uniform(0, tau_BoA, 4)])
-    # Stamnes' DISORT moves optical depths within 1e-4 of the bottom of the atmosphere to the bottom
-    utau[tau_BoA - utau <= 1e-4] = tau_BoA
-    return (
-        np.sort(np.concatenate([umu, rng.uniform(-1, 1, 8)])),
-        np.concatenate([phi, rng.uniform(0, 2 * pi, 4)]),
-        np.unique(utau),
-    )
-
-
+# ------------------------------------------------------ Called in tests -------------------------------------------------------
 
 def _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu):
     """Pointwise comparisons of JAXDISORT against Stamnes' DISORT, whose results are in the dictionary
     ``results`` (keys ``utau``, ``phi``, ``umu``, ``flup``, ``rfldn``, ``rfldir``, ``dfdt``, ``uu_nodes`` and ``uu``).
-    Used in our PyTests and ``*_test`` Jupyter Notebooks. Pass ``None`` for ``flux_up`` and ``flux_down``,
+    Used in our PyTests. Pass ``None`` for ``flux_up`` and ``flux_down``,
     ``u`` or ``u_at_mu`` (``interpolate_mu=True``) to skip the fluxes and their tau-derivative, the intensities
     at the quadrature nodes or the intensities at the polar angles ``umu``. The tau-derivative is skipped if
     ``results`` has no ``dfdt``. NaN values of Stamnes' DISORT mark excluded points, which are skipped and counted.
@@ -1038,54 +1020,3 @@ def _compare_derivative(func, tau, h=1e-4):
     finite_difference = sum(FD_mat[2, k] * np.asarray(func(tau + offsets[k])) for k in range(5))
     derivative = np.asarray(func(tau, 1))
     return np.max(np.abs(derivative - finite_difference)), 1e-9 * np.max(np.abs(derivative))
-
-
-
-def _plot_intensity_against_mu(u_at_mu, tau, phi, umu, uu, title, mu0=None):
-    """The intensity at the optical depth ``tau`` against the polar angle, at each azimuthal angle of ``phi``,
-    from the intensity function ``u_at_mu`` of ``jaxdisort`` with ``interpolate_mu=True``, and that of
-    Stamnes' DISORT ``uu`` (axes: ``umu``, ``phi``) at the polar angles ``umu``, optionally marking
-    the direct beam at ``-mu0``.
-    Used in our ``*_test`` Jupyter Notebooks.
-    """
-    import matplotlib.pyplot as plt  # matplotlib is a dependency of the notebooks only
-
-    mu_plot = np.concatenate([-np.linspace(1, 0.01, 100), np.linspace(0.01, 1, 100)])
-    values = np.asarray(u_at_mu(mu_plot, tau, phi))
-    fig, ax = plt.subplots(figsize=(9, 5))
-    for j in range(phi.size):
-        color = f"C{j + (j >= 3)}"  # Skips the red C3 of the direct beam
-        ax.plot(mu_plot, values[:, j], color=color, label=rf"$\phi = {phi[j]:.3g}$")
-        ax.plot(umu, uu[:, j], "o", color=color, fillstyle="none")
-    ax.plot([], [], "ko", fillstyle="none", label="Stamnes' DISORT")
-    if mu0 is not None:
-        ax.axvline(-mu0, color="red", label="Direct beam")
-    ax.set_xlabel(r"$\mu$")
-    ax.set_ylabel("Intensity")
-    ax.set_title(title + rf" at $\tau = {tau:.3g}$")
-    ax.legend()
-    plt.show()
-
-
-
-def _plot_TOA_upward_intensity(u_at_mu, mu0, phi0, title):
-    """Polar plot of the upward intensity at the top of the atmosphere, from the intensity function ``u_at_mu``
-    of ``jaxdisort`` with ``interpolate_mu=True``, marking ``(phi0, mu0)`` if ``mu0 > 0``.
-    Used in our ``*_test`` Jupyter Notebooks.
-    """
-    import matplotlib.pyplot as plt  # matplotlib is a dependency of the notebooks only
-
-    mu_plot = np.linspace(0.02, 1, 50)
-    phi_plot = np.linspace(0, 2 * pi, 73)
-    PHI, MU = np.meshgrid(phi_plot, mu_plot)
-    fig, ax = plt.subplots(figsize=(9, 6), subplot_kw={"projection": "polar"})
-    _cf = ax.contourf(PHI, MU, np.asarray(u_at_mu(mu_plot, 0, phi_plot)), levels=20)
-    if mu0 > 0:
-        ax.plot(phi0, mu0, "o", color="red", label=r"$(\phi_0, \mu_0)$")
-        ax.legend(loc="upper right", bbox_to_anchor=(1.35, 1.1))
-    ax.set_rlim(1.0, 0.0)
-    ax.set_xlabel(r"$\phi$")
-    ax.text(1, 0.75, r"$\mu$", transform=ax.transAxes, rotation=0, ha="center", va="center")
-    fig.colorbar(_cf, ax=ax, pad=0.10)
-    ax.set_title(title)
-    plt.show()

@@ -11,8 +11,8 @@ import pytest
 # ===========================================================================================================
 # One layer without scattering. 6b to 6d are compared against the results of Stamnes' DISORT at the test points
 # of `disotest.f90` (6d: and the hot spot of the Hapke BDRF), the top and bottom of the atmosphere and random test
-# points, which `6_test.ipynb` saves; 6e to 6h against the fluxes, their tau-derivative and the intensities in
-# `DISOTESTAUX.f` (the results that precede version 3 of Stamnes' DISORT, see `6_test.ipynb`).
+# points, which PythonicDISORT's `6_test.ipynb` saves; 6e to 6h against the fluxes, their tau-derivative and the
+# intensities in `DISOTESTAUX.f` (the results that precede version 3 of Stamnes' DISORT, see that notebook).
 
 NQuad = 16
 Leg_coeffs_all = np.zeros(NQuad + 1)

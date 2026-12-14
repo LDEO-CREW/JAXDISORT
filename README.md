@@ -21,7 +21,9 @@ You may contact me, Dion, through dh3065@columbia.edu.
 
 # Documentation
 The mathematics, inputs and outputs are largely those of PythonicDISORT: see its documentation,
-https://pythonic-disort.readthedocs.io/en/latest/, and the accompanying Jupyter Notebook `docs/Pythonic-DISORT.ipynb`.
+https://pythonic-disort.readthedocs.io/en/latest/, especially its Jupyter Notebook (the Comprehensive Documentation,
+whose sections the code's comments cite). Sphinx builds the docstrings of JAXDISORT into HTML: `pip install -r
+docs/requirements.txt`, then `make html` in `docs`.
 Please cite the Journal of Open Source Software paper of PythonicDISORT [1], https://doi.org/10.21105/joss.06442,
 if you use JAXDISORT.
 
@@ -164,15 +166,18 @@ Work in progress:
 * `blackbody_contrib_to_BCs` and `generate_s_poly_coeffs`, which integrate with SciPy, remain NumPy functions that JAX
   cannot trace (*swap to other integration methods?*).
 
-## Tests and examples
+## Tests
 With PyTest and PythonicDISORT 2.0.1 installed (`pip install ".[pytest]"`), run `pytest` in the `pydisotest` directory.
-The tests of PythonicDISORT are included, with their Jupyter Notebooks, which double as examples. The tests
-`JAX_*_test.py` add:
+By default it runs `JAX_*_test.py` except `JAX_reference_test.py` (takes a long time); `pytest --jaxdisort-tests=reference` adds
+`JAX_reference_test.py` and `pytest --jaxdisort-tests=all` runs every test. The tests of PythonicDISORT are included
+(the Jupyter Notebooks that saved the results of Stamnes' DISORT in `pydisotest/Stamnes_results` are in PythonicDISORT's
+repository). The tests `JAX_*_test.py` add:
 * `JAX_reference_test.py`: every output against PythonicDISORT, of which JAXDISORT is a port, over random
   configurations of every feature combination;
 * `JAX_autodiff_test.py`: forward- and reverse-mode derivatives against finite differences and each other;
 * `JAX_banded_solver_test.py`: block Thomas against dense LU and `dgbsv` on DISORT systems;
-* `JAX_gpu_test.py` (on a GPU only): the GPU against the CPU, also for batches of columns.
+* `JAX_gpu_test.py` (on a GPU only): the GPU against the CPU, also for batches of columns;
+* `JAX_unit_test.py`: `subroutines.exprel` and the Legendre polynomials against SciPy.
 
 `pytest --jaxdisort-mode=jit` and `pytest --jaxdisort-mode=vmap` repeat every evaluation of every test with the inputs
 traced under `jax.jit` or `jax.vmap` and check it against the eager evaluation;
@@ -181,6 +186,8 @@ PythonicDISORT, both eager and compiled as one `jax.jit` function of its float i
 program per evaluation of every call, thousands in all since the tests sweep shapes and options, and so take a while;
 `conftest.py` keeps them in a persistent cache (`~/.cache/jaxdisort_compilation`, or `$JAXDISORT_COMPILATION_CACHE`)
 for faster reruns.
+
+GitHub Actions runs the default selection, eagerly; it has no GPU, so `JAX_gpu_test.py` is skipped there.
 
 # Installation
 * By cloning the repository: `pip install .` in the `JAXDISORT` directory (CPU), or `pip install ".[cuda13]"` for NVIDIA GPUs
@@ -191,7 +198,7 @@ for faster reruns.
 * `numpy >= 2.2`
 * `scipy >= 1.15.0`
 * `jax >= 0.12.1`
-* (OPTIONAL) `pytest >= 6.2.5` and `PythonicDISORT == 2.0.1` (Required to run the tests, see *Tests and examples*)
+* (OPTIONAL) `pytest >= 6.2.5` and `PythonicDISORT == 2.0.1` (Required to run the tests, see *Tests*)
 
 ## Compatibility
 JAXDISORT runs wherever JAX runs, on CPUs and, with the corresponding JAX installation, on GPUs.
@@ -200,7 +207,7 @@ small matrices (cuSOLVER's Jacobi method) is slightly less accurate than LAPACK:
 scattering, radiances on a GPU can differ from those on a CPU by about 1e-9 relative.
 
 # Verification
-This port was written by Claude Opus 5.5. It is verified by the test suite (see *Tests and examples*: every test of
+This port was written by Claude Opus 5.5. It is verified by the test suite (see *Tests*: every test of
 PythonicDISORT, every output against PythonicDISORT, derivatives against finite differences), not yet by human review
 of the code, which I will do over time; JAXDISORT is a work in progress. Opus' work and my decisions are logged in
 `docs/PORT_NOTES.md`.

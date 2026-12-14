@@ -41,7 +41,8 @@ def _NT_corrections(
     This function is wrapped by the `jaxdisort` function.
     It should be called through `jaxdisort` and never directly.
     It has many seemingly redundant arguments to maximize precomputation in `jaxdisort`.
-    See the Jupyter Notebook, especially section 3.7, for documentation, explanation and derivation.
+    See PythonicDISORT's Jupyter Notebook (the Comprehensive Documentation), especially section 3.7, for documentation,
+    explanation and derivation.
     Where `f_arr` or `omega_arr` are traced, whether the corrections apply (some `f_arr > 0` and some `omega_arr > 0`)
     is a mask on them instead of a branch.
 

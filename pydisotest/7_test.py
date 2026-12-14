@@ -11,9 +11,9 @@ import pytest
 # Test Problem 7:  Absorption + Scattering + All Possible Sources, Lambertian and Hapke Surface Reflectivities (One Layer)
 # ======================================================================================================
 # 7a to 7d are compared against the results of Stamnes' DISORT at the test points of `disotest.f90`, the top and bottom
-# of the atmosphere and random test points, which `7_test.ipynb` saves; 7e against the fluxes, their tau-derivative and
-# the intensities at the azimuth 90 degrees in `DISOTESTAUX.f` (the results that precede version 3 of Stamnes' DISORT,
-# see `7_test.ipynb`).
+# of the atmosphere and random test points, which PythonicDISORT's `7_test.ipynb` saves; 7e against the fluxes, their
+# tau-derivative and the intensities at the azimuth 90 degrees in `DISOTESTAUX.f` (the results that precede version 3
+# of Stamnes' DISORT, see that notebook).
 
 
 def Hapke(mu, neg_mup, dphi, B0, HH, W):
@@ -78,6 +78,6 @@ def test_7(case):
         mu_arr, flux_up, flux_down, u0, u = JAXDISORT.jaxdisort(**cases[case])
         u_at_mu = JAXDISORT.jaxdisort(**cases[case], interpolate_mu=True)[-1]
         errors, tols = _compare(results, mu_arr, flux_up, flux_down, u, u_at_mu)
-    # 7b alone allows ten times the usual tolerance for the fluxes, see `7_test.ipynb`
+    # 7b alone allows ten times the usual tolerance for the fluxes, see PythonicDISORT's `7_test.ipynb`
     flux_tol_factor = 10 if case == "7b" else 1
     assert all(np.all(errors[name] <= (flux_tol_factor if name.endswith("flux") else 1) * tols[name]) for name in errors)

@@ -9,7 +9,7 @@ import pytest
 # ======================================================================================================
 # One layer with Rayleigh scattering, a direct beam and a black surface. The results of Stamnes' DISORT
 # at the test points of `disotest.f90`, the top and bottom of the atmosphere and random test points are saved by
-# `2_test.ipynb`.
+# PythonicDISORT's `2_test.ipynb`.
 
 cases = {  # tau_arr, omega_arr
     "2a": (0.2, 0.5),

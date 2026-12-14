@@ -9,7 +9,7 @@ import pytest
 # ======================================================================================================
 # One layer with cloud C.1 scattering, a direct beam and a black surface. The results of Stamnes' DISORT
 # at the test points of `disotest.f90`, the top and bottom of the atmosphere and random test points are saved by
-# `5_test.ipynb`.
+# PythonicDISORT's `5_test.ipynb`.
 
 Leg_coeffs_ALL = np.array([1,
                            2.544,  3.883,  4.568,  5.235,  5.887,  6.457,  7.177,  7.859,

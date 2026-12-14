@@ -54,7 +54,8 @@ def _assemble_intensity_and_fluxes(
     It has many seemingly redundant arguments, which are described below, to maximize precomputation in `jaxdisort`.
     These arguments are passed on to the `_solve_for_gen_and_part_sols`, `_mathscr_v_coeffs`, `_solve_for_coeffs`
     and `_build_IotS` functions which this function wraps.
-    See the Jupyter Notebook, especially section 3, for documentation, explanation and derivation.
+    See PythonicDISORT's Jupyter Notebook (the Comprehensive Documentation), especially section 3, for documentation,
+    explanation and derivation.
 
     Every solution function is a sum of exponentials in `tau` and, if there are isotropic internal sources,
     a polynomial in `tau`. Its `tau`-derivative of order `tau_derivative_order` (an antiderivative if -1) therefore

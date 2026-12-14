@@ -88,8 +88,9 @@ def _solve_for_gen_and_part_sols(
     (`None` without an isotropic source), the associated Legendre table `asso_leg_table` and `omega_times_Leg`
     with the (mode, layer) pairs of the no-scattering shortcut zeroed.
     This function is wrapped by the `_assemble_intensity_and_fluxes` function.
-    See the Jupyter Notebook, especially section 3, for documentation, explanation and derivation.
-    The labels in this file reference labels in the Jupyter Notebook, especially sections 3 and 4.
+    See PythonicDISORT's Jupyter Notebook (the Comprehensive Documentation), especially section 3, for documentation,
+    explanation and derivation.
+    The labels in this file reference labels in that notebook, especially sections 3 and 4.
 
     Unlike PythonicDISORT, the eigenproblem of each pair is symmetrized and solved through a Cholesky decomposition
     (Stamnes, Tsay & Nakajima 1988), see `_gen_and_part_sols_kernel`. The computation is the jitted kernel; this

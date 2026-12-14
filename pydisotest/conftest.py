@@ -39,6 +39,19 @@ def pytest_addoption(parser):
         " as one `jax.jit` function of its nonzero float inputs; see --jaxdisort-bench-out.",
     )
     parser.addoption("--jaxdisort-bench-out", default="jaxdisort_bench.json", help="Output file of --jaxdisort-mode=bench.")
+    parser.addoption(
+        "--jaxdisort-tests",
+        default="jax",
+        choices=("jax", "reference", "all"),
+        help="jax (default; GitHub Actions): JAX_*_test.py except JAX_reference_test.py. reference: JAX_*_test.py."
+        " all: every *_test.py, including the tests of PythonicDISORT. Test files named on the command line always run.",
+    )
+
+
+def pytest_ignore_collect(collection_path, config):
+    name, tests = collection_path.name, config.getoption("--jaxdisort-tests")
+    if tests != "all" and name.endswith("_test.py"):
+        return not name.startswith("JAX_") or (tests == "jax" and name == "JAX_reference_test.py") or None
 
 
 def pytest_configure(config):
