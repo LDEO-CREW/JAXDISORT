@@ -148,7 +148,7 @@ Work in progress:
   for the eigen step (Cholesky and Jacobi on chip), swappable with the JAX implementation: estimated 20% to 35% faster
   at large batches and more at batch 1. With them, a derivative rule for the whole eigen step, which would replace
   the triangular solves of its tangents by matrix products.
-* float32 with the eigenproblems in float64 (branch `f32`, deferred): 20% to 36% faster on an A100 at batches of 32
+* float32 with the eigenproblems in float64 (branch `f32`, deferred): 17% to 36% faster on an A100 at batches of 32
   or more, radiances within 1e-4 of float64; it matters most on GPUs with slow float64.
 
 ## Differences from PythonicDISORT
