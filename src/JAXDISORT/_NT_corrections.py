@@ -1,5 +1,6 @@
 from JAXDISORT import subroutines
-from JAXDISORT.subroutines import _is_concrete, _atleast_1d, _legendre_p_all, exprel, _IMS_TAYLOR_RADIUS
+from JAXDISORT.subroutines import _is_concrete, _atleast_1d, _legendre_p_all, _Fourier_error, exprel, _IMS_TAYLOR_RADIUS
+from JAXDISORT._solve_for_gen_and_part_sols import _asso_leg_table_by_offset
 
 import numpy as np
 import jax
@@ -19,7 +20,9 @@ def _NT_corrections(
     omega_arr,                          # Single-scattering albedos
     f_arr,                              # Fractional scattering into peak for each layer
     Leg_coeffs_all,                     # All available unweighted phase function Legendre coefficients
+    weighted_scaled_Leg_coeffs,         # Weighted delta-M scaled phase function Legendre coefficients used by the solver
     NLeg, NLeg_all,                     # Number of phase function Legendre coefficients 1) used by the solver; 2) available
+    NFourier,                           # Number of intensity Fourier modes
     NLayers,                            # Number of layers
     mu_arr_pos,                         # Upper hemisphere quadrature nodes (cosine polar angles)
     scale_tau,                          # Delta-scale factor for tau
@@ -45,6 +48,10 @@ def _NT_corrections(
     explanation and derivation.
     Where `f_arr` or `omega_arr` are traced, whether the corrections apply (some `f_arr > 0` and some `omega_arr > 0`)
     is a mask on them instead of a branch.
+    Unlike PythonicDISORT 2.0.1, the TMS correction subtracts the single scattering by the delta-M phase function only
+    in the `NFourier` Fourier modes of `u_star` (section 3.7.1), so the corrected single scattering is exact whatever
+    `NFourier`; and with the corrections the Fourier error of `u` is the relative change of the corrected intensity
+    from its last Fourier mode, which is that mode less its delta-M single scattering.
 
     Arguments of _NT_corrections
     |            Variable            |       Type / Shape       |
@@ -59,8 +66,10 @@ def _NT_corrections(
     | `omega_arr`                    | `NLayers`                |
     | `f_arr`                        | `NLayers`                |
     | `Leg_coeffs_all`               | `NLayers x NLeg_all`     |
+    | `weighted_scaled_Leg_coeffs`   | `NLayers x NLeg`         |
     | `NLeg`                         | scalar                   |
     | `NLeg_all`                     | scalar                   |
+    | `NFourier`                     | scalar                   |
     | `NLayers`                      | scalar                   |
     | `mu_arr_pos`                   | `NQuad/2`                |
     | `scale_tau`                    | `NLayers`                |
@@ -80,6 +89,7 @@ def _NT_corrections(
     |          Variable            |        Type / Shape        |
     | ---------------------------- | -------------------------- |
     | `TMS_Leg_coeffs`             | `NLayers x NLeg_all`       |
+    | `TMS_mode_coeffs`            | `Nmodes x NLayers x NLeg`  | Fourier modes `NFourier - 1` to `NLeg - 1`; row r of mode m has degree m + r
     | `cumsum_fw`                  | `NLayers`                  |
     | `omega_f_avg`                | `NLayers + 1`              |
     | `Leg_coeffs_residue`         | `NLayers x NLeg_all`       |
@@ -108,6 +118,16 @@ def _NT_corrections(
     TMS_Leg_coeffs = (scaled_omega_arr * I0_div_4pi / (1 - f_arr))[:, None] * (
         (2 * np.arange(NLeg_all) + 1)[None, :] * Leg_coeffs_residue
     )
+    # The above subtracts the single scattering by the delta-M phase function in every Fourier mode, but `u_star` holds only
+    # the first `NFourier`: the modes from `NFourier` on are added back. Mode `NFourier - 1` is the last term of the Fourier
+    # error. Their coefficients, at -mu0, of the associated Legendre functions at the evaluation points
+    modes = np.arange(NFourier - 1, NLeg)
+    degrees = np.minimum(modes[:, None] + np.arange(NLeg)[None, :], NLeg - 1)    # The table vanishes beyond NLeg - 1
+    TMS_mode_coeffs = (
+        ((2 - (modes == 0))[:, None, None] * I0_div_4pi) * scaled_omega_arr[None, :, None]
+        * jnp.moveaxis(weighted_scaled_Leg_coeffs[:, degrees], 0, 1)
+        * _asso_leg_table_by_offset(-jnp.atleast_1d(mu0), NLeg, NLeg)[NFourier - 1 :, None, :, 0]
+    )                                                                    # (Nmodes, NLayers, NLeg)
     # --------------------------------------------------------------------------------------------------------------------------
 
     # IMS corrections
@@ -140,20 +160,22 @@ def _NT_corrections(
     ###############################################################################################################################
     ##################################################### Apply NT Corrections ####################################################
     static = dict(
-        TMS_Leg_coeffs=TMS_Leg_coeffs, IMS_Leg_coeffs=IMS_Leg_coeffs, scaled_mu0=scaled_mu0,
+        TMS_Leg_coeffs=TMS_Leg_coeffs, TMS_mode_coeffs=TMS_mode_coeffs, IMS_Leg_coeffs=IMS_Leg_coeffs, scaled_mu0=scaled_mu0,
         tau_arr_with_0=tau_arr_with_0, scale_tau=scale_tau, scaled_tau_arr_with_0=scaled_tau_arr_with_0,
         scaled_thickness_arr=scaled_thickness_arr, scaled_mu0_arr=scaled_mu0_arr,
         scaled_slant_tau_arr_with_0=scaled_slant_tau_arr_with_0, beam_arr_with_0=beam_arr_with_0, mu0=mu0, phi0=phi0,
     )
 
-    def _NT_corrections_at(mu_pos, abs_mu_neg, tau, phi, tau_derivative_order):
+    def _NT_corrections_at(mu_pos, abs_mu_neg, tau, phi, tau_derivative_order, Fourier_error):
         """NT (TMS + IMS) corrections, or their `tau`-derivative of order `tau_derivative_order`, at the upward
         `mu_pos` and the downward `-abs_mu_neg`, in that order, times whether the corrections apply.
-        Returns an (Npos + Nneg, Ntau, Nphi) array."""
+        Returns an (Npos + Nneg, Ntau, Nphi) array, with one more `phi` column if `Fourier_error`: the delta-M single
+        scattering of Fourier mode `NFourier - 1` without its cosine."""
         l, scaled_tau = process_tau(tau, tau_derivative_order)
         corrections = _NT_corrections_kernel(
             static, jnp.asarray(mu_pos), jnp.asarray(abs_mu_neg), jnp.asarray(tau), l, scaled_tau, phi,
             tau_derivative_order=tau_derivative_order, IMS_cor=IMS_cor, NLayers=NLayers, NLeg_all=NLeg_all,
+            NLeg=NLeg, NFourier=NFourier, Fourier_error=Fourier_error,
         )
         return corrections if applicable is True else jnp.where(applicable, corrections, 0)
 
@@ -169,28 +191,31 @@ def _NT_corrections(
             tau = _atleast_1d(tau)
             phi = _atleast_1d(phi)  # NumPy where not traced: the BC and BDRF functions may be NumPy
 
+            args = (tau, phi, tau_derivative_order, return_Fourier_error)
             if _is_concrete(mu):
                 mask_pos = mu > 0
                 Nmu_pos = np.count_nonzero(mask_pos)
                 if Nmu_pos == mu.size:
-                    NT_corrections = _NT_corrections_at(mu, mu[:0], tau, phi, tau_derivative_order)
+                    NT_corrections = _NT_corrections_at(mu, mu[:0], *args)
                 elif Nmu_pos == 0:
-                    NT_corrections = _NT_corrections_at(mu[:0], -mu, tau, phi, tau_derivative_order)
+                    NT_corrections = _NT_corrections_at(mu[:0], -mu, *args)
                 else:
                     mask_neg = ~mask_pos
-                    unordered = _NT_corrections_at(mu[mask_pos], -mu[mask_neg], tau, phi, tau_derivative_order)
+                    unordered = _NT_corrections_at(mu[mask_pos], -mu[mask_neg], *args)
                     # Return to the original `mu` ordering
                     order = np.argsort(np.concatenate([np.flatnonzero(mask_pos), np.flatnonzero(mask_neg)]))
                     NT_corrections = unordered[order]
             else:
                 # Both hemispheres at every |mu|, each `mu` taking that of its sign
-                both = _NT_corrections_at(jnp.abs(mu), jnp.abs(mu), tau, phi, tau_derivative_order)
+                both = _NT_corrections_at(jnp.abs(mu), jnp.abs(mu), *args)
                 NT_corrections = jnp.where((mu > 0)[:, None, None], both[: mu.size], both[mu.size :])
-            NT_corrections = jnp.squeeze(NT_corrections)[()]
 
-            # The corrected intensity, with the Fourier error of `u_star` if requested
-            u_star_out = u_star(mu, tau, phi, tau_derivative_order, return_Fourier_error)
-            return (u_star_out[0] + NT_corrections, u_star_out[1]) if return_Fourier_error else u_star_out + NT_corrections
+            # The corrected intensity, with its Fourier error if requested
+            if return_Fourier_error:
+                u, um_last, cos_last = u_star._with_last_mode(mu, tau, phi, tau_derivative_order)
+                u = u + NT_corrections[:, :, :-1]
+                return jnp.squeeze(u)[()], _Fourier_error(um_last - NT_corrections[:, :, -1], cos_last, u)
+            return u_star(mu, tau, phi, tau_derivative_order) + jnp.squeeze(NT_corrections)[()]
 
     else:
 
@@ -200,22 +225,32 @@ def _NT_corrections(
 
             tau = _atleast_1d(tau)
             phi = _atleast_1d(phi)  # NumPy where not traced: the BC and BDRF functions may be NumPy
-            NT_corrections = jnp.squeeze(_NT_corrections_at(mu_arr_pos, mu_arr_pos, tau, phi, tau_derivative_order))
+            NT_corrections = _NT_corrections_at(mu_arr_pos, mu_arr_pos, tau, phi, tau_derivative_order, return_Fourier_error)
 
-            # The corrected intensity, with the Fourier error of `u_star` if requested
-            u_star_out = u_star(tau, phi, tau_derivative_order, return_Fourier_error)
-            return (u_star_out[0] + NT_corrections, u_star_out[1]) if return_Fourier_error else u_star_out + NT_corrections
+            # The corrected intensity, with its Fourier error if requested
+            if return_Fourier_error:
+                u, um_last, cos_last = u_star._with_last_mode(tau, phi, tau_derivative_order)
+                u = u + NT_corrections[:, :, :-1]
+                return jnp.squeeze(u), _Fourier_error(um_last - NT_corrections[:, :, -1], cos_last, u)
+            return u_star(tau, phi, tau_derivative_order) + jnp.squeeze(NT_corrections)
 
     # `u_corrected` wraps `u_star`, so it needs its own copy of the attribute
     # that `_assemble_intensity_and_fluxes` attaches to `u_star`
     u_corrected.tau_arr = tau_arr
-    u_corrected.__doc__ = u_star.__doc__
+    u_corrected.__doc__ = u_star.__doc__ + (
+        "With the NT corrections, the last Fourier term is less its single scattering by the delta-M phase function,\n"
+        "        which the corrections make exact, and is relative to the corrected intensity: it is the relative change of\n"
+        "        the intensity from solving the last Fourier mode.\n        "
+    )
 
     return u_corrected
 
 
-@partial(jax.jit, static_argnames=("tau_derivative_order", "IMS_cor", "NLayers", "NLeg_all"))
-def _NT_corrections_kernel(static, mu_pos, abs_mu_neg, tau, l, scaled_tau, phi, *, tau_derivative_order, IMS_cor, NLayers, NLeg_all):
+@partial(jax.jit, static_argnames=("tau_derivative_order", "IMS_cor", "NLayers", "NLeg_all", "NLeg", "NFourier", "Fourier_error"))
+def _NT_corrections_kernel(
+    static, mu_pos, abs_mu_neg, tau, l, scaled_tau, phi, *, tau_derivative_order, IMS_cor, NLayers, NLeg_all, NLeg, NFourier,
+    Fourier_error,
+):
     """The computation of `_NT_corrections_at` (in `_NT_corrections`), given its quantities `static` which are
     independent of the evaluation points."""
     Nmu_pos = mu_pos.size
@@ -238,8 +273,16 @@ def _NT_corrections_kernel(static, mu_pos, abs_mu_neg, tau, l, scaled_tau, phi, 
     )
     P = _legendre_p_all(NLeg_all - 1, nu)                                 # (NLeg_all, Nmu * Nphi)
 
-    # TMS correction for the intensity (see section 3.7.1)
+    # TMS correction for the intensity (see section 3.7.1), with the Fourier modes of the delta-M single scattering from
+    # `NFourier` on added back and, for the Fourier error, mode `NFourier - 1` as one more `phi` column without its cosine
     mathscr_B_series = jnp.moveaxis(jnp.reshape(static["TMS_Leg_coeffs"] @ P, (NLayers, Nmu, Nphi)), 0, 1)
+    if NLeg > NFourier or Fourier_error:
+        asso_leg = _asso_leg_table_by_offset(jnp.concatenate([mu_pos, -abs_mu_neg]), NLeg, NLeg)[NFourier - 1 :]
+        modes_B = jnp.einsum("klr, krm -> mlk", static["TMS_mode_coeffs"], asso_leg)   # (Nmu, NLayers, Nmodes)
+        cosines = jnp.cos(np.arange(NFourier, NLeg)[:, None] * (static["phi0"] - phi)[None, :])
+        mathscr_B_series = mathscr_B_series + modes_B[:, :, 1:] @ cosines
+        if Fourier_error:
+            mathscr_B_series = jnp.concatenate([mathscr_B_series, modes_B[:, :, :1]], axis=2)
     NT_corrections = _TMS_correction(
         mu_pos, abs_mu_neg,
         mathscr_B_series,
@@ -268,7 +311,7 @@ def _NT_corrections_kernel(static, mu_pos, abs_mu_neg, tau, l, scaled_tau, phi, 
     # layer boundary are evaluated, of which each evaluation point uses those of the boundaries of its layer.
     if IMS_cor:
         IMS_series = static["IMS_Leg_coeffs"] @ P[:, Nmu_pos * Nphi :]
-        NT_corrections = NT_corrections.at[Nmu_pos:, :, :].add(-_IMS_correction(
+        NT_corrections = NT_corrections.at[Nmu_pos:, :, :Nphi].add(-_IMS_correction(
             abs_mu_neg,
             jnp.reshape(IMS_series, (NLayers + 1, Nmu - Nmu_pos, Nphi)),
             tau, l,

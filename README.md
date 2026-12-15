@@ -159,6 +159,13 @@ Work in progress:
   times less accurate than `dgbsv` (but the errors remain negligible: max 1e-12).
 * Particular solutions of the direct beam which are resonant (`-1/mu0` within 1e-8 of an eigenvalue, e.g. `mu0` at a
   quadrature node) use a pseudo-inverse in the eigenbasis instead of an SVD pseudo-inverse due to JIT limitations.
+* With the NT corrections and fewer Fourier modes than `NLeg`, the TMS correction subtracts the single scattering by
+  the delta-M phase function only in the solved modes, so the single scattering stays exact whatever `NFourier`. In
+  PythonicDISORT 2.0.1 the modes from `NFourier` on were lost: with forward-peaked layers, 32 streams and 12 modes,
+  3.6e-2 of the largest intensity, against 4.1e-4 now (`NT_test.py`).
+* With the NT corrections, the Fourier error is that of the last Fourier mode less its delta-M single scattering,
+  relative to the corrected intensity: the relative change of the intensity from solving that mode. PythonicDISORT
+  2.0.1 reports the whole last mode of the uncorrected intensity, relative to it.
 * The `cache_asso_leg` argument is removed (jit-compilation effectively caches).
 * Outputs are JAX arrays; scalar outputs, such as the Fourier error, are 0-d arrays.
 * Added `subroutines.exprel` (JAX port of `scipy.special.exprel`).
