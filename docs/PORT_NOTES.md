@@ -112,7 +112,7 @@ user chose plain block Thomas since such errors are far below what radiances nee
     and aborted, so `conftest.py` frees them after each test (`jax.clear_caches()`). A long-running process which
     compiles many distinct configurations needs the same.
 - **Reference equivalence** (`JAX_reference_test.py`): 40 random configurations over every feature combination agree
-  with PythonicDISORT 2.0.1 to 1e-10 relative in every output (all `tau_derivative_order`s, at the quadrature nodes and
+  with PythonicDISORT 2.0.2 (2.0.1 until 2026-12-15) to 1e-10 relative in every output (all `tau_derivative_order`s, at the quadrature nodes and
   by IotS, actinic fluxes, Fourier errors); in the resonant case (mu0 at a quadrature node) the eigenbasis
   pseudo-inverse agrees with PythonicDISORT's SVD pseudo-inverse to 1.3e-12 in the intensity.
 - **GPU** (A100-SXM4-40GB): JAX's default eigensolver for small batched matrices on GPUs is cuSOLVER's Jacobi method
