@@ -157,7 +157,7 @@ Work in progress:
   instead of LAPACK's banded LU (`dgbsv`), which JAX does not have; any threshold is accepted (PythonicDISORT requires
   at least 3). In the Fourier mode 0 of nearly conservative scattering it is up to about 100
   times less accurate than `dgbsv` (but the errors remain negligible: max 1e-12).
-* Particular solutions of the direct beam which are resonant (`-1/mu0` within 1e-8 of an eigenvalue, e.g. `mu0` at a
+* Particular solutions of the direct beam which are resonant (`-1/mu0` within 1e-12 of an eigenvalue, e.g. `mu0` at a
   quadrature node) use a pseudo-inverse in the eigenbasis instead of an SVD pseudo-inverse due to JIT limitations.
 * The `cache_asso_leg` argument is removed (jit-compilation effectively caches).
 * Outputs are JAX arrays; scalar outputs, such as the Fourier error, are 0-d arrays.

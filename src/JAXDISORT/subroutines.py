@@ -12,7 +12,7 @@ from functools import lru_cache
 # JAXDISORT computes in double precision (see `__init__.py`); these thresholds are tuned for it.
 _DTYPE = jnp.float64
 _SHORTCUT_THRESHOLD = 1e-8          # |omega * weighted Legendre coefficient| at or below which a (mode, layer) pair does not scatter
-_RESONANCE_THRESHOLD = 1e-8         # |eigenvalue + 1 / mu0| below which the particular solution is resonant
+_RESONANCE_THRESHOLD = 1e-12        # |eigenvalue + 1 / mu0| below which the particular solution is resonant (`docs/PORT_NOTES.md`)
 _IOTS_NEAR_SINGULAR = 0.01          # |1 - mu * rate| below which the integration of the source function uses `exprel`
 _IMS_TAYLOR_RADIUS = 1.0            # |z| below which the IMS correction evaluates phi2(z) by its Taylor series
 _MU_SNAP = 1e-8                     # |mu| below which the intensity is evaluated at |mu| = `_MU_SNAP`
