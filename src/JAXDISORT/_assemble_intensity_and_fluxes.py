@@ -273,16 +273,9 @@ def _assemble_intensity_and_fluxes(
 
     # Construct the intensity function (refer to section 3.6 of the Comprehensive Documentation)
     # --------------------------------------------------------------------------------------------------------------------------
-    def u(tau, phi, tau_derivative_order=0, return_Fourier_error=False):
-        """
-        Intensity function with arguments `(tau, phi)` of types `(array or float, array or float)`.
-        Returns an array with axes corresponding to variation with `mu, tau, phi` respectively.
-        Pass `tau_derivative_order = 1` or `-1` (defaults to `0`)
-        to switch to the derivative or an antiderivative of this function with respect to `tau`.
-        Pass `return_Fourier_error = True` (defaults to `False`) to also return the
-        Cauchy / Fourier convergence evaluation (type: 0-d array) for the last Fourier term,
-        i.e. to return the tuple `(intensity, error)`.
-        """
+    def _u_with_last_mode(tau, phi, tau_derivative_order):
+        """The intensity, unsqueezed (NQuad, Ntau, Nphi), its last Fourier mode (NQuad, Ntau) and that mode's cosines
+        (Nphi,): the body of `u`, also used by the NT corrections for the Fourier error."""
         tau = _atleast_1d(tau)
         phi = _atleast_1d(phi)  # NumPy where not traced: the BC and BDRF functions may be NumPy
         l, scaled_tau = process_tau(tau, tau_derivative_order)
@@ -297,10 +290,24 @@ def _assemble_intensity_and_fluxes(
                 False, -mu_arr_pos, b_neg_at_nodes, None, l, scaled_tau, phi, cosines, tau_derivative_order
             ))
 
+        return u, um[-1], cosines[-1]
+
+    def u(tau, phi, tau_derivative_order=0, return_Fourier_error=False):
+        """
+        Intensity function with arguments `(tau, phi)` of types `(array or float, array or float)`.
+        Returns an array with axes corresponding to variation with `mu, tau, phi` respectively.
+        Pass `tau_derivative_order = 1` or `-1` (defaults to `0`)
+        to switch to the derivative or an antiderivative of this function with respect to `tau`.
+        Pass `return_Fourier_error = True` (defaults to `False`) to also return the
+        Cauchy / Fourier convergence evaluation (type: 0-d array) for the last Fourier term,
+        i.e. to return the tuple `(intensity, error)`.
+        """
+        u, um_last, cos_last = _u_with_last_mode(tau, phi, tau_derivative_order)
         if return_Fourier_error:
-            return jnp.squeeze(u), _Fourier_error(um[-1], cosines[-1], u)
-        else:
-            return jnp.squeeze(u)
+            return jnp.squeeze(u), _Fourier_error(um_last, cos_last, u)
+        return jnp.squeeze(u)
+
+    u._with_last_mode = _u_with_last_mode  # Attach the function, for the NT corrections
     # --------------------------------------------------------------------------------------------------------------------------
 
     # Construct u0

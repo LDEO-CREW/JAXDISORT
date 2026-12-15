@@ -1,6 +1,6 @@
 import numpy as np
 import JAXDISORT
-from JAXDISORT.subroutines import _compare_antiderivative, _compare_derivative
+from JAXDISORT.subroutines import _compare_antiderivative, _compare_derivative, _FOURIER_ERROR_FLOOR
 from math import pi
 import pytest
 
@@ -53,31 +53,42 @@ def test_NT_at_quad_nodes():
         assert np.max(np.abs(res - ref)) < 1e-11 * np.max(np.abs(ref))
 
 
-def test_NT_Fourier_error_passthrough():
-    """`return_Fourier_error` must pass through the NT corrections: the intensities are
-    unchanged and the Fourier error is that of the uncorrected `u`, both at the quadrature
-    nodes and at arbitrary `mu` (`interpolate_mu=True`)."""
-    u_true = _pydisort(True)[4]
-    u_false = _pydisort(False)[4]
-    u_true_at_mu = _pydisort(True, interpolate_mu=True)[4]
-    u_false_at_mu = _pydisort(False, interpolate_mu=True)[4]
+def test_NT_Fourier_error():
+    """With the NT corrections, `return_Fourier_error` leaves the intensity unchanged, and the error is the relative
+    change of the corrected intensity from solving its last Fourier mode (the error of `NFourier - 1` modes, less those
+    of the points with negligible intensity), at the quadrature nodes and at arbitrary `mu` (`interpolate_mu=True`)."""
+    for interpolate_mu in (False, True):
+        points = (mu_eval, tau_eval) if interpolate_mu else (tau_eval,)
+        u = _pydisort(True, interpolate_mu=interpolate_mu)[4]
+        u_less = _pydisort(True, interpolate_mu=interpolate_mu, NFourier=NQuad - 1)[4]
+        for tau_derivative_order in (0, -1, 1):
+            vals, Fourier_error = u(*points, phi_eval, tau_derivative_order, True)
+            vals, ref = np.asarray(vals), u(*points, phi_eval, tau_derivative_order)
+            assert np.max(np.abs(vals - ref)) <= 1e-11 * np.max(np.abs(ref))
+            counted = np.abs(vals) > _FOURIER_ERROR_FLOOR * np.max(np.abs(vals))
+            change = np.abs(vals - u_less(*points, phi_eval, tau_derivative_order)) / np.where(counted, np.abs(vals), 1)
+            ref = np.max(np.where(counted, change, 0))
+            assert np.abs(Fourier_error - ref) <= 1e-9 * ref
 
-    for tau_derivative_order in (0, -1, 1):
-        Fourier_error_ref = u_false(tau_eval, phi_eval, tau_derivative_order, True)[1]
-        assert np.ndim(Fourier_error_ref) == 0 and Fourier_error_ref >= 0
 
-        vals, Fourier_error = u_true(tau_eval, phi_eval, tau_derivative_order, True)
-        ref = u_true(tau_eval, phi_eval, tau_derivative_order)
-        assert np.max(np.abs(vals - ref)) <= 1e-11 * np.max(np.abs(ref))
-        assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-11 * Fourier_error_ref
-
-        Fourier_error_ref = u_false_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order, True)[1]
-        assert np.ndim(Fourier_error_ref) == 0 and Fourier_error_ref >= 0
-
-        vals, Fourier_error = u_true_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order, True)
-        ref = u_true_at_mu(mu_eval, tau_eval, phi_eval, tau_derivative_order)
-        assert np.max(np.abs(vals - ref)) <= 1e-11 * np.max(np.abs(ref))
-        assert np.abs(Fourier_error - Fourier_error_ref) <= 1e-11 * Fourier_error_ref
+def test_NT_beyond_NFourier():
+    """With fewer Fourier modes than phase function Legendre coefficients, the single scattering stays exact: the
+    TMS correction subtracts the delta-M single scattering only in the solved modes. Forward-peaked layers, 32 streams
+    and 12 Fourier modes then lose only the azimuthal structure of the multiple scattering: 4.1e-4 of the largest
+    intensity at the quadrature nodes and 4.4e-4 by IotS, where PythonicDISORT 2.0.1, which subtracts every mode, lost
+    3.6e-2 and 4.9e-3."""
+    Leg = 0.97 * np.array([0.85, 0.8, 0.9])[:, None] ** np.arange(400) + 0.03 * (-0.5) ** np.arange(400)
+    tau = np.array([0.0, 1.0, 6.0])
+    run = lambda NFourier, interpolate_mu: JAXDISORT.jaxdisort(
+        np.array([0.5, 2.0, 6.0]), np.array([0.99, 0.95, 0.9]), Leg, 0.8, pi / 0.8, 0.3, 32, f_arr=Leg[:, 32],
+        NT_cor=True, BDRF=[0.1], NFourier=NFourier, interpolate_mu=interpolate_mu,
+    )[4]
+    for interpolate_mu in (False, True):
+        points = (mu_eval, tau) if interpolate_mu else (tau,)
+        ref = run(32, interpolate_mu)(*points, phi_eval)
+        error = np.max(np.abs(run(12, interpolate_mu)(*points, phi_eval) - ref)) / np.max(np.abs(ref))
+        print(f"interpolate_mu={interpolate_mu}: 12 against 32 Fourier modes {error:.1e}")
+        assert error <= 1e-3
 
 
 # ===== Identity tests =====

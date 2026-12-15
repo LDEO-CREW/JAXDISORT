@@ -113,7 +113,8 @@ user chose plain block Thomas since such errors are far below what radiances nee
     compiles many distinct configurations needs the same.
 - **Reference equivalence** (`JAX_reference_test.py`): 40 random configurations over every feature combination agree
   with PythonicDISORT 2.0.1 to 1e-10 relative in every output (all `tau_derivative_order`s, at the quadrature nodes and
-  by IotS, actinic fluxes, Fourier errors); in the resonant case (mu0 at a quadrature node) the eigenbasis
+  by IotS, actinic fluxes, Fourier errors; since 2026-12-15 not where *TMS beyond NFourier* below changes them); in the
+  resonant case (mu0 at a quadrature node) the eigenbasis
   pseudo-inverse agrees with PythonicDISORT's SVD pseudo-inverse to 1.3e-12 in the intensity.
 - **GPU** (A100-SXM4-40GB): JAX's default eigensolver for small batched matrices on GPUs is cuSOLVER's Jacobi method
   (residual 1.1e-14 of the norm, against 1.4e-15 for LAPACK). On the retrieval configuration (48 streams, omega up to
@@ -302,3 +303,29 @@ threads): -4% to -21% time. Hardware (datasheets): A100 FP64 9.7 TFLOPS, FP32 19
   beyond float32's exponent range, the radii of the plane-parallel limit, exact comparisons with float64 constants,
   finite differences of the retrieval configuration that step omega past 1. The jit and vmap modes were not run.
 - Decision pending: the two process-wide JAX settings, or the same scoped to JAXDISORT's functions.
+
+**TMS beyond NFourier and the Fourier error** (2026-12-15, from `main`; the same fix is being made in PythonicDISORT). With
+`NFourier < NLeg`, the TMS correction subtracted the single scattering by the delta-M phase function in every Fourier
+mode, while `u_star` holds only the first `NFourier`, so the modes from `NFourier` on were lost; and with the NT
+corrections the Fourier error reported the whole last mode, whose delta-M single scattering the corrections replace.
+- `_NT_corrections` precomputes the delta-M single scattering of modes `NFourier - 1` to `NLeg - 1` at -mu0
+  (`TMS_mode_coeffs`); the kernel adds modes `NFourier` on to `mathscr_B_series` and, when the error is requested,
+  appends mode `NFourier - 1` without its cosine as one more `phi` column, which goes through the TMS correction and
+  its `tau`-derivative and antiderivative (the IMS correction acts on the first `Nphi` columns only). The intensity
+  functions (nodal and IotS) move their bodies into `_u_with_last_mode`, attached to `u`; `u_corrected` returns
+  `_Fourier_error(last mode - that column, its cosines, corrected intensity)`. Without the NT corrections, or where
+  they do not apply, nothing changes.
+- Checks: at `NFourier = NLeg` the intensity is unchanged (1.4e-14 against PythonicDISORT 2.0.1); `NT_test.py`'s
+  `test_NT_beyond_NFourier` (32 streams, 12 modes: 4.1e-4 of the largest intensity at the nodes and 4.4e-4 by IotS
+  from all modes, against 3.6e-2 and 4.9e-3 for PythonicDISORT 2.0.1) and `test_NT_Fourier_error` (the error equals the
+  relative change of the intensity from solving the last mode, at the nodes and by IotS, every `tau_derivative_order`).
+  Against branch `retrieval`'s `toa_reflectance`, which instead leaves the beam's single scattering out of the source
+  function and lets the TMS term carry all of it, the top-of-atmosphere reflectances agree to 3.1e-13 (Mie optics,
+  48 streams with 16 and 32 modes, 64 with 24 and 64).
+- `JAX_reference_test.py` compares the intensity with PythonicDISORT 2.0.1 only where the NT corrections do not apply
+  or `NFourier = NLeg`, and the Fourier error only where they do not apply.
+- On this branch, in float32 (same configuration as `test_NT_beyond_NFourier`, 32 streams, 12 modes): 3.7e-4 from all
+  modes at the nodes, as in float64 (PythonicDISORT 2.0.1: 3.1e-2); with all 32 modes, 3.0e-6 from PythonicDISORT. The
+  Fourier error equals the change from solving the last mode to 3 or 4 digits at 12 modes; at 32 modes the change is
+  float32 rounding (1e-7) against an error of 1e-10 or less, so `test_NT_Fourier_error`, like the other identity checks
+  here, needs float32 tolerances (*Test tolerances to re-tune*).
