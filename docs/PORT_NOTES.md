@@ -21,7 +21,7 @@ arguments and measurements that support them, and its status, for later work on 
   Cholesky decomposition. The paper found the route less accurate than Stamnes-Swanson only in single precision;
   JAXDISORT uses it for its real, supported `eigh` derivative.
 - **Banded boundary-condition solve** (NLayers >= `use_banded_solver_NLayers`): plain block Thomas, see below.
-- **Resonant beam particular solutions** (-1/mu0 within 1e-8 of an eigenvalue): pseudo-inverse in the eigenbasis of the
+- **Resonant beam particular solutions** (-1/mu0 within 1e-12 of an eigenvalue; 1e-8 until 2026-12-15): pseudo-inverse in the eigenbasis of the
   Cholesky route (`Q diag(d) Q^-1`, `d_j = 0` on the resonant eigenvalues) instead of PythonicDISORT's SVD
   pseudo-inverse, which would have to run for every pair under `jit`/`vmap`. The other pairs keep the LU solve.
 - **Precision**: `jax_enable_x64` is set on import (Part 1 is float64 only).
@@ -226,7 +226,7 @@ Starts on the user's go-ahead, in a later session. Plan: `~/.claude/plans/` (the
 
 - **Branch** `f32` from `main` (75754f9 or later). x64 not enabled on import; `_DTYPE = jnp.float32`.
 - **Thresholds to re-tune** (all in `subroutines.py`, float64 values): `_SHORTCUT_THRESHOLD` 1e-8,
-  `_RESONANCE_THRESHOLD` 1e-8, `_IOTS_NEAR_SINGULAR` 0.01, `_IMS_TAYLOR_RADIUS` 1, `_MU_SNAP` 1e-8,
+  `_RESONANCE_THRESHOLD` 1e-12, `_IOTS_NEAR_SINGULAR` 0.01, `_IMS_TAYLOR_RADIUS` 1, `_MU_SNAP` 1e-8,
   `_FOURIER_ERROR_FLOOR` 1e-8, `_EXPREL_SERIES_CUTOFF` 0.1 and `_EXPREL_SERIES_ORDER` 10 (truncation below 1e-19 at
   the cutoff), `_OMEGA_WARNING` 1e-6, `_LEG_COEFF_WARNING` 0.95. Starting values come from Stamnes' DISORT (single
   precision; via pyDISORT, see the plan); each departure from DISORT's is put to the user.
@@ -329,3 +329,16 @@ corrections the Fourier error reported the whole last mode, whose delta-M single
   Fourier error equals the change from solving the last mode to 3 or 4 digits at 12 modes; at 32 modes the change is
   float32 rounding (1e-7) against an error of 1e-10 or less, so `test_NT_Fourier_error`, like the other identity checks
   here, needs float32 tolerances (*Test tolerances to re-tune*).
+
+**Resonance threshold 1e-8 -> 1e-12** (user's decision 2026-12-15). Within the threshold a (mode, layer) pair drops the
+resonant eigen-direction of the beam's particular solution, which is wrong by a finite amount; outside it the regular
+solve loses accuracy only as the eigenvalue nears 1/mu0. Scan (branch `retrieval`, `toa_reflectance`, Mie optics at
+0.55 um, 5 layers, 64 streams, 32 modes, mu0 = (1 + eta) / K for an eigenvalue K = 1.2197 of mode 2 in the third
+layer), relative to the largest reflectance, against a smooth fit through |eta| in [1e-4, 1e-2]: the regular solve errs
+by about 6e-19 / |K - 1/mu0| (4.9e-9 at |eta| 1e-10, 5.0e-7 at 1e-12, 5e-5 at 1e-14; 4e-10 at most, the fit's own error,
+from 1e-8 up), the pseudo-inverse by 9.8e-4 at every |eta| within the threshold. In a retrieval (64 streams, profile
+105, 128 layers) such a band, about 4.5e-5 wide in ln r_base, shifted the radiances by 0.023 noise units, enough to
+trip the layering check; with 1e-12 it is gone. Exact resonances (mu0 at a quadrature node, in the modes that barely
+scatter) still take the pseudo-inverse.
+With 1e-12, mu0 at a quadrature node: `JAX_reference_test.py`'s resonance case agrees with PythonicDISORT 2.0.2 to
+5.1e-14 in the intensity and 2.7e-15 in the upward flux (1.3e-12 against 2.0.1 at 1e-8); `JAX_toa_test.py`'s, 3.1e-15.
