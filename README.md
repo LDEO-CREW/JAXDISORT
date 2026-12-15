@@ -1,6 +1,6 @@
 # JAXDISORT: branch `f32` (work in progress, not ready for use)
 This branch holds a single-precision version of JAXDISORT, the JAX port of
-[PythonicDISORT](https://github.com/LDEO-CREW/Pythonic-DISORT) 2.0.1. It is under consideration and its development is
+[PythonicDISORT](https://github.com/LDEO-CREW/Pythonic-DISORT) 2.0.2. It is under consideration and its development is
 deferred: it is not finished, its tests have not been re-tuned to float32, and **GitHub Actions does not run its
 tests**. For JAXDISORT itself (double precision, tested), use the `main` branch, whose README documents the interface,
 usage, tests and installation. They are the same on this branch.

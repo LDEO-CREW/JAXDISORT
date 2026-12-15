@@ -4,11 +4,11 @@ from JAXDISORT.subroutines import generate_diff_act_flux_funcs, Gauss_Legendre_q
 from math import pi
 import pytest
 
-PythonicDISORT = pytest.importorskip("PythonicDISORT")  # The reference: pip install PythonicDISORT==2.0.1
+PythonicDISORT = pytest.importorskip("PythonicDISORT")  # The reference: pip install PythonicDISORT==2.0.2
 from PythonicDISORT.subroutines import generate_diff_act_flux_funcs as reference_act_flux_funcs  # noqa: E402
 
 # ======================================================================================================
-# Test Problem JAX reference: JAXDISORT against PythonicDISORT 2.0.1, of which it is a port
+# Test Problem JAX reference: JAXDISORT against PythonicDISORT 2.0.2, of which it is a port
 # ======================================================================================================
 # Seeded random configurations over every feature combination; every output at random points, for each
 # `tau_derivative_order`, must agree with PythonicDISORT to 1e-10 relative to its largest value. The eigenproblem
@@ -97,11 +97,6 @@ def test_against_PythonicDISORT(seed):
     tau = np.unique(np.concatenate([[0], tau_arr, rng.uniform(0, tau_arr[-1], 5)]))
     phi = rng.uniform(0, 2 * pi, 3)
     mu = np.concatenate([[-1, 1], rng.uniform(-1, 1, 6)])
-    # JAXDISORT's TMS correction keeps the delta-M single scattering of the Fourier modes beyond `NFourier`, and with the
-    # NT corrections its Fourier error is net of the single scattering (`NT_test.py`): those differ by design
-    NLeg = kwargs.get("NLeg", args[6])
-    NT_applies = (kwargs.get("NT_cor", False) and args[4] > 0 and NLeg < args[2].shape[1]
-                  and np.any(kwargs["f_arr"] > 0) and np.any(args[1] > 0))
     for interpolate_mu in (False, True):
         ours = JAXDISORT.jaxdisort(*args, **kwargs, interpolate_mu=interpolate_mu)
         ref = PythonicDISORT.pydisort(*args, **kwargs, interpolate_mu=interpolate_mu)
@@ -118,10 +113,8 @@ def test_against_PythonicDISORT(seed):
             if len(ours) == 5:
                 ours_u, ours_error = ours[4](*points, phi, order, True)
                 ref_u, ref_error = ref[4](*points, phi, order, True)
-                if not (NT_applies and kwargs.get("NFourier", NLeg) < NLeg):
-                    assert_close(ours_u, ref_u, f"u, order {order}, interpolate_mu={interpolate_mu}")
-                if not NT_applies:
-                    assert np.abs(ours_error - ref_error) <= 1e-8 * max(ref_error, 1e-8), "Fourier error"
+                assert_close(ours_u, ref_u, f"u, order {order}, interpolate_mu={interpolate_mu}")
+                assert np.abs(ours_error - ref_error) <= 1e-8 * max(ref_error, 1e-8), "Fourier error"
 
 
 def test_resonance_against_PythonicDISORT():

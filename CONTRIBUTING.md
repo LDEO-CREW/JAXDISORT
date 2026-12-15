@@ -46,7 +46,7 @@ source .venv/bin/activate
   pip install -e .
   ```
 
-- Dev/test deps (adds `pytest` and PythonicDISORT 2.0.1, the reference of `JAX_reference_test.py`)  
+- Dev/test deps (adds `pytest` and PythonicDISORT 2.0.2, the reference of `JAX_reference_test.py`)  
   ```bash
   pip install -e ".[pytest]"
   ```
