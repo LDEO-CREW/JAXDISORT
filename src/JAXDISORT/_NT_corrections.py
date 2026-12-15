@@ -48,10 +48,6 @@ def _NT_corrections(
     explanation and derivation.
     Where `f_arr` or `omega_arr` are traced, whether the corrections apply (some `f_arr > 0` and some `omega_arr > 0`)
     is a mask on them instead of a branch.
-    Unlike PythonicDISORT 2.0.1, the TMS correction subtracts the single scattering by the delta-M phase function only
-    in the `NFourier` Fourier modes of `u_star` (section 3.7.1), so the corrected single scattering is exact whatever
-    `NFourier`; and with the corrections the Fourier error of `u` is the relative change of the corrected intensity
-    from its last Fourier mode, which is that mode less its delta-M single scattering.
 
     Arguments of _NT_corrections
     |            Variable            |       Type / Shape       |
@@ -95,6 +91,8 @@ def _NT_corrections(
     | `Leg_coeffs_residue`         | `NLayers x NLeg_all`       |
     | `Leg_coeffs_residue_avg`     | `(NLayers + 1) x NLeg_all` |
     | `IMS_Leg_coeffs`             | `(NLayers + 1) x NLeg_all` |
+
+    where `Nmodes = NLeg - NFourier + 1`.
     """
     # NT corrections require a beam source, delta-M scaling (`f_arr > 0`), scattering
     # (`omega_arr > 0`) and a truncated phase function (`NLeg < NLeg_all`)
@@ -210,7 +208,8 @@ def _NT_corrections(
                 both = _NT_corrections_at(jnp.abs(mu), jnp.abs(mu), *args)
                 NT_corrections = jnp.where((mu > 0)[:, None, None], both[: mu.size], both[mu.size :])
 
-            # The corrected intensity, with its Fourier error if requested
+            # The corrected intensity, with its Fourier error if requested, whose last Fourier term excludes its delta-M
+            # single scattering, which the TMS correction computes exactly (see section 3.6)
             if return_Fourier_error:
                 u, um_last, cos_last = u_star._with_last_mode(mu, tau, phi, tau_derivative_order)
                 u = u + NT_corrections[:, :, :-1]
@@ -227,7 +226,8 @@ def _NT_corrections(
             phi = _atleast_1d(phi)  # NumPy where not traced: the BC and BDRF functions may be NumPy
             NT_corrections = _NT_corrections_at(mu_arr_pos, mu_arr_pos, tau, phi, tau_derivative_order, return_Fourier_error)
 
-            # The corrected intensity, with its Fourier error if requested
+            # The corrected intensity, with its Fourier error if requested, whose last Fourier term excludes its delta-M
+            # single scattering, which the TMS correction computes exactly (see section 3.6)
             if return_Fourier_error:
                 u, um_last, cos_last = u_star._with_last_mode(tau, phi, tau_derivative_order)
                 u = u + NT_corrections[:, :, :-1]
@@ -237,11 +237,7 @@ def _NT_corrections(
     # `u_corrected` wraps `u_star`, so it needs its own copy of the attribute
     # that `_assemble_intensity_and_fluxes` attaches to `u_star`
     u_corrected.tau_arr = tau_arr
-    u_corrected.__doc__ = u_star.__doc__ + (
-        "With the NT corrections, the last Fourier term is less its single scattering by the delta-M phase function,\n"
-        "        which the corrections make exact, and is relative to the corrected intensity: it is the relative change of\n"
-        "        the intensity from solving the last Fourier mode.\n        "
-    )
+    u_corrected.__doc__ = u_star.__doc__
 
     return u_corrected
 

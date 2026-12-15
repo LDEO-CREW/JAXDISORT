@@ -2,7 +2,7 @@
 
 # Introduction
 JAXDISORT is the JAX port of [PythonicDISORT](https://github.com/LDEO-CREW/Pythonic-DISORT)
-2.0.1, a Discrete Ordinates Solver for the (1D) Radiative Transfer Equation
+2.0.2, a Discrete Ordinates Solver for the (1D) Radiative Transfer Equation
 in a plane-parallel, horizontally homogeneous atmosphere, with optional pseudo-spherical correction for a low sun,
 based on Stamnes' FORTRAN DISORT. JAXDISORT has every feature of PythonicDISORT and the same interface, and adds:
 
@@ -159,13 +159,6 @@ Work in progress:
   times less accurate than `dgbsv` (but the errors remain negligible: max 1e-12).
 * Particular solutions of the direct beam which are resonant (`-1/mu0` within 1e-8 of an eigenvalue, e.g. `mu0` at a
   quadrature node) use a pseudo-inverse in the eigenbasis instead of an SVD pseudo-inverse due to JIT limitations.
-* With the NT corrections and fewer Fourier modes than `NLeg`, the TMS correction subtracts the single scattering by
-  the delta-M phase function only in the solved modes, so the single scattering stays exact whatever `NFourier`. In
-  PythonicDISORT 2.0.1 the modes from `NFourier` on were lost: with forward-peaked layers, 32 streams and 12 modes,
-  3.6e-2 of the largest intensity, against 4.1e-4 now (`NT_test.py`).
-* With the NT corrections, the Fourier error is that of the last Fourier mode less its delta-M single scattering,
-  relative to the corrected intensity: the relative change of the intensity from solving that mode. PythonicDISORT
-  2.0.1 reports the whole last mode of the uncorrected intensity, relative to it.
 * The `cache_asso_leg` argument is removed (jit-compilation effectively caches).
 * Outputs are JAX arrays; scalar outputs, such as the Fourier error, are 0-d arrays.
 * Added `subroutines.exprel` (JAX port of `scipy.special.exprel`).
@@ -173,7 +166,7 @@ Work in progress:
   cannot trace (*swap to other integration methods?*).
 
 ## Tests
-With PyTest and PythonicDISORT 2.0.1 installed (`pip install ".[pytest]"`), run `pytest` in the `pydisotest` directory.
+With PyTest and PythonicDISORT 2.0.2 installed (`pip install ".[pytest]"`), run `pytest` in the `pydisotest` directory.
 By default it runs `JAX_*_test.py` except `JAX_reference_test.py` (takes a long time); `pytest --jaxdisort-tests=reference` adds
 `JAX_reference_test.py` and `pytest --jaxdisort-tests=all` runs every test, including those of PythonicDISORT.
 The tests `JAX_*_test.py` add:
@@ -203,7 +196,7 @@ GitHub Actions runs the default selection, eagerly; it has no GPU, so `JAX_gpu_t
 * `numpy >= 2.2`
 * `scipy >= 1.15.0`
 * `jax >= 0.12.1`
-* (OPTIONAL) `pytest >= 6.2.5` and `PythonicDISORT == 2.0.1` (Required to run the tests, see *Tests*)
+* (OPTIONAL) `pytest >= 6.2.5` and `PythonicDISORT == 2.0.2` (Required to run the tests, see *Tests*)
 
 ## Compatibility
 JAXDISORT runs wherever JAX runs, on CPUs and, with the corresponding JAX installation, on GPUs.

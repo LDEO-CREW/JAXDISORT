@@ -75,8 +75,7 @@ def test_NT_beyond_NFourier():
     """With fewer Fourier modes than phase function Legendre coefficients, the single scattering stays exact: the
     TMS correction subtracts the delta-M single scattering only in the solved modes. Forward-peaked layers, 32 streams
     and 12 Fourier modes then lose only the azimuthal structure of the multiple scattering: 4.1e-4 of the largest
-    intensity at the quadrature nodes and 4.4e-4 by IotS, where PythonicDISORT 2.0.1, which subtracts every mode, lost
-    3.6e-2 and 4.9e-3."""
+    intensity at the quadrature nodes and 4.4e-4 by IotS, where subtracting every mode loses 3.6e-2 and 4.9e-3."""
     Leg = 0.97 * np.array([0.85, 0.8, 0.9])[:, None] ** np.arange(400) + 0.03 * (-0.5) ** np.arange(400)
     tau = np.array([0.0, 1.0, 6.0])
     run = lambda NFourier, interpolate_mu: JAXDISORT.jaxdisort(
