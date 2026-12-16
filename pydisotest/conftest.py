@@ -34,7 +34,7 @@ def pytest_addoption(parser):
         " `jaxdisort` call is repeated with the float inputs (and evaluation points) traced, under `jax.jit` or under"
         " `jax.vmap` over two columns (the second with `tau_arr` scaled by 1.001), and must agree with the eager"
         " evaluation to 1e-11 (relative to the largest eager value; 1e-14 absolute); the tests then check the eager values."
-        " bench: every untraced `jaxdisort` call is also timed, warm (after compilation), against PythonicDISORT 2.0.2"
+        " bench: every untraced `jaxdisort` call is also timed, warm (after compilation), against PythonicDISORT 2.0.3"
         " with the same arguments (the solve and an evaluation of the fluxes and intensities), both eager and compiled"
         " as one `jax.jit` function of its nonzero float inputs; see --jaxdisort-bench-out.",
     )

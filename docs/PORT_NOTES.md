@@ -1,6 +1,6 @@
 # JAXDISORT port notes
 
-JAXDISORT is the JAX port of PythonicDISORT 2.0.2 (of 2.0.1 until 2026-12-15). This file records the decisions behind the port, the
+JAXDISORT is the JAX port of PythonicDISORT 2.0.3 (of 2.0.2 until 2026-12-16, of 2.0.1 until 2026-12-15). This file records the decisions behind the port, the
 arguments and measurements that support them, and its status, for later work on it.
 
 ## Plan and status
@@ -21,9 +21,11 @@ arguments and measurements that support them, and its status, for later work on 
   Cholesky decomposition. The paper found the route less accurate than Stamnes-Swanson only in single precision;
   JAXDISORT uses it for its real, supported `eigh` derivative.
 - **Banded boundary-condition solve** (NLayers >= `use_banded_solver_NLayers`): plain block Thomas, see below.
-- **Resonant beam particular solutions** (-1/mu0 within 1e-12 of an eigenvalue; 1e-8 until 2026-12-15): pseudo-inverse in the eigenbasis of the
-  Cholesky route (`Q diag(d) Q^-1`, `d_j = 0` on the resonant eigenvalues) instead of PythonicDISORT's SVD
-  pseudo-inverse, which would have to run for every pair under `jit`/`vmap`. The other pairs keep the LU solve.
+- **Beam particular solutions** (since 2026-12-16, as PythonicDISORT 2.0.3): in the eigenbasis, by two N x N solves (with
+  `eigenvecs_GpG` and `eigenvecs_GmG`), after moving every eigenvalue within `_RESONANCE_SHIFT` of 1/mu0 to exactly that
+  far from it (1e-6 on `main`, 1e-3 on this branch: see *PythonicDISORT 2.0.3 and the float32 thresholds*); the
+  isotropic source's `G^-1 (1/mu)` by one N x N solve. Until then: an LU solve, and a pseudo-inverse in the eigenbasis
+  within 1e-12 of resonance.
 - **Precision**: `jax_enable_x64` is set on import (Part 1 is float64 only).
 - **Names**: package `JAXDISORT`, solver `jaxdisort`, alias `pydisort`.
 - **Caches**: the `cache_asso_leg` argument and its table cache are removed, and so is the cache of the associated
@@ -88,8 +90,8 @@ user chose plain block Thomas since such errors are far below what radiances nee
   The user's BC and BDRF functions, which may be NumPy functions, must therefore only receive values that were kept as
   NumPy arrays: concrete evaluation points stay NumPy (`subroutines._atleast_1d`) for that reason.
 - Gradients are kept finite where a branch is not taken (`where` with safe arguments): the no-scattering shortcut, the
-  resonant pairs (their matrices are replaced by the identity before the regular solve), the near-singular integrals
-  of IotS and NT (`exprel`, Taylor series), square roots at 0 (`_safe_sqrt`) and powers of 0 (`_int_powers`).
+  near-singular integrals of IotS and NT (`exprel`, Taylor series), square roots at 0 (`_safe_sqrt`) and powers of 0
+  (`_int_powers`).
 
 ## Verification
 
@@ -226,9 +228,9 @@ Starts on the user's go-ahead, in a later session. Plan: `~/.claude/plans/` (the
 
 - **Branch** `f32` from `main` (75754f9 or later). x64 not enabled on import; `_DTYPE = jnp.float32`.
 - **Thresholds to re-tune** (all in `subroutines.py`, float64 values): `_SHORTCUT_THRESHOLD` 1e-8,
-  `_RESONANCE_THRESHOLD` 1e-12, `_IOTS_NEAR_SINGULAR` 0.01, `_IMS_TAYLOR_RADIUS` 1, `_MU_SNAP` 1e-8,
+  `_RESONANCE_SHIFT` 1e-6, `_IOTS_NEAR_SINGULAR` 0.01, `_IMS_TAYLOR_RADIUS` 1, `_MU_SNAP` 1e-8,
   `_FOURIER_ERROR_FLOOR` 1e-8, `_EXPREL_SERIES_CUTOFF` 0.1 and `_EXPREL_SERIES_ORDER` 10 (truncation below 1e-19 at
-  the cutoff), `_OMEGA_WARNING` 1e-6, `_LEG_COEFF_WARNING` 0.95. Starting values come from Stamnes' DISORT (single
+  the cutoff), `_OMEGA_WARNING` 1e-6. Starting values come from Stamnes' DISORT (single
   precision; via pyDISORT, see the plan); each departure from DISORT's is put to the user.
 - **Test tolerances to re-tune**: the unified 1e-11 consistency and identity checks of the ported tests (11, IotS,
   NT, D, PS); the JAX tests (`JAX_reference_test.py` 1e-10 against PythonicDISORT; `JAX_autodiff_test.py` finite
@@ -292,9 +294,9 @@ threads): -4% to -21% time. Hardware (datasheets): A100 FP64 9.7 TFLOPS, FP32 19
 0.58 (1:64, a third-party figure).
 
 **To finish, when resumed.**
-- Thresholds: all keep their float64 values (the float64 eigen step keeps `_SHORTCUT_THRESHOLD` and
-  `_RESONANCE_THRESHOLD` meaningful; mu0 at or near a node measured fine) except `_FOURIER_ERROR_FLOOR`, 1e-8 -> 1e-6
-  (the noise floor of DISORT's `disotest`).
+- Thresholds: done (2026-12-16; *PythonicDISORT 2.0.3 and the float32 thresholds*). `_RESONANCE_SHIFT` 1e-6 -> 1e-3 and
+  `_FOURIER_ERROR_FLOOR` 1e-8 -> 1e-6 (the noise floor of DISORT's `disotest`); the others keep their float64 values
+  (the float64 eigen step keeps `_SHORTCUT_THRESHOLD` meaningful).
 - Test tolerances (largest measured error): identity checks 1e-11 -> 1e-4 (2.3e-5); finite-difference checks with step
   1e-3, tolerance 1e-2 (4.5e-4); antiderivative references by a 256-point Gauss-Legendre rule per layer, since
   `quad_vec` cannot converge on float32 integrands, and "just inside a layer" taken in float32 (1.3e-5); against
@@ -342,3 +344,44 @@ trip the layering check; with 1e-12 it is gone. Exact resonances (mu0 at a quadr
 scatter) still take the pseudo-inverse.
 With 1e-12, mu0 at a quadrature node: `JAX_reference_test.py`'s resonance case agrees with PythonicDISORT 2.0.2 to
 5.1e-14 in the intensity and 2.7e-15 in the upward flux (1.3e-12 against 2.0.1 at 1e-8); `JAX_toa_test.py`'s, 3.1e-15.
+
+**PythonicDISORT 2.0.3** (2026-12-16, from `main`). 2.0.3 solves the beam's particular solution in the eigenbasis, `B = -G (1/mu0 +
+K)^-1 G^-1 X` in N x N blocks (two solves with `eigenvecs_GpG` and `eigenvecs_GmG`, two products), after moving every
+eigenvalue within 1e-6 of 1/mu0 to exactly 1e-6 from it, in `K_collect` as well; computes the isotropic source's
+`G^-1 (1/mu)` by one N x N solve instead of inverting G; makes complex eigenpairs NaN (with a warning) instead of
+keeping their real parts; and drops the warnings on near resonance, `NFourier > 64`, Legendre coefficients beyond 0.95
+and snapped `mu`. JAXDISORT follows (`_RESONANCE_SHIFT` replaces `_RESONANCE_THRESHOLD`; `_LEG_COEFF_WARNING` and the
+unused `M_inv` argument of `_assemble_intensity_and_fluxes` are gone). Pairs whose odd part is not positive definite,
+the Cholesky route's counterpart of complex eigenpairs, were already NaN with their own warning.
+- On `main`: speed (`JAX_throughput.py`, CPU, 12 threads, batch 16, four runs each, against the code before): forward -1%,
+  7-direction Jacobian -7%. Rejected: the inverses of `eigenvecs_GmG` and `eigenvecs_GpG` in closed form from the
+  Cholesky route (`diag(2 norms) V^T L^T diag(t)`, `-diag(2 norms K) V^T L^-1 diag(t)`, since `amb Q = -diag(1/t) L V`),
+  -3.5% forward but +5.5% Jacobian.
+- Checks on `main`: the whole suite passes against 2.0.3 (142 passed, the 3 GPU tests skipped), the 40 random configurations to
+  1e-10. The resonance case (mu0 at a node; 4 eigenvalues moved, in modes 9 to 12 of the third layer) agrees to 1.6e-14
+  in the intensity and 1.3e-15 in the upward flux, now within the 1e-10 of the other comparisons (1e-6 before).
+- The scan of *Resonance threshold 1e-8 -> 1e-12* (branch `retrieval`), repeated: at every |eta| from 0 to 1e-2 the
+  error stays at the fit's own, at most 3.6e-10 (pseudo-inverse within its threshold: 9.8e-4; regular solve at |eta|
+  1e-14: 5e-5). Moving an eigenvalue by 1e-6 costs at most 3.7e-8 of the largest intensity in test I's configuration
+  and 2.8e-10 with Mie optics at 48 streams (scans below).
+  This supersedes the decision of 2026-12-15.
+
+**PythonicDISORT 2.0.3 and the float32 thresholds** (2026-12-16; the user asked for the thresholds to be re-tuned). The
+particular solution is computed in float64 but used in float32 by the boundary-value solve and the evaluation, where
+near a resonance its large near-resonant component cancels a homogeneous term: the float32 error grows like c / delta
+(delta = |K - 1/mu0|), while moving K by `_RESONANCE_SHIFT` costs about a x shift. Scans (`~/ext/f32study/resonance_shift`):
+float32 inputs for both, mu0 = 1/(K0 - delta) with delta from 1e-2 down to float32's resolution (about 5e-8), the
+reference `main` with a 1e-9 shift; the largest error over the scan, relative to the largest intensity:
+
+| `_RESONANCE_SHIFT` | none | 1e-6 | 1e-5 | 1e-4 | 3e-4 | 1e-3 | 3e-3 | away from resonance |
+|---|---|---|---|---|---|---|---|---|
+| Test I's configuration (16 streams; mode-9 eigenvalue nearest 1/0.6) | 0.72 | 2.9e-2 | 1.3e-3 | 4.6e-4 | 2.3e-4 | 4.5e-5 | 1.2e-4 | 2.1e-5 |
+| Mie, 0.55 um, 48 streams, 32 modes (a mode-2 eigenvalue of the third layer) | 5.9e-4 | 8.8e-5 | 8.8e-5 | 8.8e-5 | | 8.8e-5 | | 6.7e-5 |
+
+In test I's configuration c is about 3.5e-8 and a about 0.036 (float64: 3.7e-8 at 1e-6, 3.6e-5 at 1e-3), so the best
+shift, sqrt(c / a), is about 1e-3; the Mie case is far from both limits. `_RESONANCE_SHIFT` = 1e-3. Stamnes' DISORT
+(single precision) instead uses 0.999 mu0 in the particular solution where |1 - mu0^2 K^2| < 1.2e-5, so between about
+1e-5 and 1e-3 its errors are the c / delta ones (*Part 2 exploration*: 5e-4 in test I at delta = 3.7e-5). With 1e-3,
+against PythonicDISORT 2.0.3: the 40 random configurations of `JAX_reference_test.py` agree to 4.0e-5 (as before), its
+resonance case (mu0 at a node) to 8.0e-6. `_FOURIER_ERROR_FLOOR` 1e-8 -> 1e-6 as the exploration recommended (not
+measured again); the other thresholds keep their float64 values. The tests keep their float64 tolerances.

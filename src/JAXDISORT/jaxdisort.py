@@ -1,5 +1,5 @@
 from JAXDISORT import subroutines
-from JAXDISORT.subroutines import prepend, _is_concrete, _DTYPE, _OMEGA_WARNING, _LEG_COEFF_WARNING
+from JAXDISORT.subroutines import prepend, _is_concrete, _DTYPE, _OMEGA_WARNING
 from JAXDISORT._assemble_intensity_and_fluxes import _assemble_intensity_and_fluxes
 from JAXDISORT._NT_corrections import _NT_corrections
 import warnings
@@ -129,7 +129,7 @@ def jaxdisort(
     interpolate_mu : optional, bool
         If ``True``, the intensity functions ``u0`` and ``u`` take ``mu`` (cosine of polar angle) as their
         first argument and return the intensity at those ``mu`` values rather than at the quadrature nodes.
-        Values with ``|mu| < 1e-8`` are evaluated at ``|mu| = 1e-8`` (``mu = 0`` at ``1e-8``), with a warning.
+        Values with ``|mu| < 1e-8`` are evaluated at ``|mu| = 1e-8`` (``mu = 0`` at ``1e-8``).
     radii_arr : optional, array
         Distance of each layer boundary from the centre of the planet, from the top boundary to the
         bottom boundary (``NLayers + 1`` values), in any unit of length for pseudo-spherical correction.
@@ -226,7 +226,6 @@ def jaxdisort(
     | `mu_arr_pos`                 | `NQuad/2`            |
     | `W`                          | `NQuad/2`            |
     | `mu_arr`                     | `NQuad`              |
-    | `M_inv`                      | `NQuad/2`            |
     | `scale_tau`                  | `NLayers`            |
     | `scaled_tau_arr_with_0`      | `NLayers + 1`        |
     | `scaled_thickness_arr`       | `NLayers`            |
@@ -314,8 +313,6 @@ def jaxdisort(
         raise ValueError("The number of Fourier modes to use in the solution must be positive.")
     if not NFourier <= NLeg:
         raise ValueError("The number of Fourier modes to use in the solution must be less than or equal to the number of phase function Legendre coefficients used.")
-    if NFourier > 64 and not only_flux:
-        warnings.warn("`NFourier` is large and may cause errors, consider decreasing `NFourier` to 64 and it probably should be even less. By default `NFourier` equals `NLeg`.")
     # Not strictly necessary but there will be tremendous inaccuracies if this is violated
     if not NLeg <= NQuad:
         raise ValueError("There should be more streams than the number of phase function Legendre coefficients used.")
@@ -369,7 +366,6 @@ def jaxdisort(
     # For positive mu values (the weights are identical for both domains)
     mu_arr_pos, W = subroutines.Gauss_Legendre_quad(N)  # mu_arr_neg = -mu_arr_pos
     mu_arr = np.concatenate([mu_arr_pos, -mu_arr_pos])
-    M_inv = 1 / mu_arr_pos
 
     # Delta-M scaling; there is no scaling if f = 0
     # Refer to sections 1.3 and 3.3 of the Comprehensive Documentation
@@ -403,12 +399,6 @@ def jaxdisort(
 
     if _is_concrete(scaled_omega_arr) and np.any(np.asarray(scaled_omega_arr) > 1 - _OMEGA_WARNING):
         warnings.warn("Some delta-scaled single-scattering albedos are very close to 1 which may cause numerical instability.")
-    if _is_concrete(scaled_Leg_coeffs) and (
-        np.any(-_LEG_COEFF_WARNING > np.asarray(scaled_Leg_coeffs)[:, 1:])
-        or np.any(np.asarray(scaled_Leg_coeffs)[:, 1:] > _LEG_COEFF_WARNING)
-    ):
-        warnings.warn("Some delta-scaled phase function Legendre coefficients have a magnitude that is very close to 1" +
-        " (this excludes the zeroth index coefficient which must be 1) which may cause numerical instability.")
 
     I0_div_4pi = I0 / (4 * pi)
     # --------------------------------------------------------------------------------------------------------------------------
@@ -463,7 +453,7 @@ def jaxdisort(
         tau_arr, tau_arr_with_0,
         scaled_tau_arr_with_0,
         mu_arr_pos,
-        M_inv, W,
+        W,
         N, NQuad, NLeg, Nscoeffs,
         NFourier, NLayers, NBDRF,
         weighted_scaled_Leg_coeffs,

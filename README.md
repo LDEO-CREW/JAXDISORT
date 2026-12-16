@@ -1,6 +1,6 @@
 # JAXDISORT: branch `f32` (work in progress, not ready for use)
 This branch holds a single-precision version of JAXDISORT, the JAX port of
-[PythonicDISORT](https://github.com/LDEO-CREW/Pythonic-DISORT) 2.0.2. It is under consideration and its development is
+[PythonicDISORT](https://github.com/LDEO-CREW/Pythonic-DISORT) 2.0.3. It is under consideration and its development is
 deferred: it is not finished, its tests have not been re-tuned to float32, and **GitHub Actions does not run its
 tests**. For JAXDISORT itself (double precision, tested), use the `main` branch, whose README documents the interface,
 usage, tests and installation. They are the same on this branch.
@@ -28,11 +28,12 @@ Measured against `main` on an A100 (the retrieval configuration of `pydisotest/J
   it sets, for the whole process, `jax_explicit_x64_dtypes = "allow"` (for the float64 eigen step) and
   `jax_default_matmul_precision = "highest"` (otherwise NVIDIA GPUs compute float32 matrix products in TensorFloat-32,
   accurate to about 1e-3).
+* Two thresholds are re-tuned to float32: `_RESONANCE_SHIFT` 1e-3 (1e-6 on `main`) and `_FOURIER_ERROR_FLOOR` 1e-6
+  (1e-8); the others keep their float64 values.
 
 # To finish
 Details are in `docs/PORT_NOTES.md`, *Part 2 exploration*.
 * Re-tune the test tolerances to float32 (the tests still use those of float64), then re-enable GitHub Actions.
-* `_FOURIER_ERROR_FLOOR`: 1e-8 -> 1e-6; the other thresholds keep their float64 values.
 * Run the `jit` and `vmap` test modes.
 * Decide between the two process-wide JAX settings above and the same settings scoped to JAXDISORT's functions.
 * Merge the changes `main` has made since this branch split from it.

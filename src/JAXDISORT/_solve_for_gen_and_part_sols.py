@@ -12,7 +12,7 @@ from JAXDISORT.subroutines import (
     _int_powers,
     _DTYPE,
     _SHORTCUT_THRESHOLD,
-    _RESONANCE_THRESHOLD,
+    _RESONANCE_SHIFT,
 )
 
 
@@ -84,7 +84,7 @@ def _solve_for_gen_and_part_sols(
     Diagonalizes the coefficient matrix of the system of ordinary differential equations (ODEs)
     for each Fourier mode and returns the eigenpairs which give the general solution up to unknown coefficients.
     Also solves for the direct-beam particular solution to each system of ODEs and returns its coefficient vector.
-    Returns `G_collect`, `K_collect`, `B_collect` (`None` without a beam source), `G_inv_collect_0`
+    Returns `G_collect`, `K_collect`, `B_collect` (`None` without a beam source), `G_inv_mu_inv_0`
     (`None` without an isotropic source), the associated Legendre table `asso_leg_table` and `omega_times_Leg`
     with the (mode, layer) pairs of the no-scattering shortcut zeroed.
     This function is wrapped by the `_assemble_intensity_and_fluxes` function.
@@ -141,12 +141,6 @@ def _solve_for_gen_and_part_sols(
                 "Some squared eigenvalues of the coefficient matrices are non-positive."
                 + " Their square roots, and consequently some outputs, will be NaN."
             )
-        if diagnostics["resonant_not_at_node"]:
-            # Refer to section 3.5.1 of the Comprehensive Documentation
-            warnings.warn(
-                "`-1/mu0` is close to an eigenvalue so the results may be inaccurate."
-                + " Consider slightly perturbing `mu0`."
-            )
     return outputs
 
 
@@ -171,7 +165,7 @@ def _gen_and_part_sols_kernel(
     | `apb`               | `S x NLayers x NQuad/2 x NQuad/2`      | alpha + beta; S = `NFourier_scat`
     | `amb`               | `S x NLayers x NQuad/2 x NQuad/2`      | alpha - beta
     | `B_collect`         | `NFourier x NLayers x NQuad` or `None` |
-    | `G_inv_collect_0`   | `NLayers x NQuad x NQuad` or `None`    |
+    | `G_inv_mu_inv_0`    | `NLayers x NQuad` or `None`            | G^-1 (1 / mu) of section 3.5.1 in each layer of mode 0
     | `asso_leg_table`    | `NFourier x NLeg x (NQuad/2 or NQuad/2 + 1)` | Entry [m, r, :] has degree l = m + r; the last column is at `-mu0` (if there is a beam)
     | `omega_times_Leg`   | `NLayers x NFourier x NLeg`            | Scattering kernel coefficients; entry [l, m, r] has degree m + r
     """
@@ -197,7 +191,7 @@ def _gen_and_part_sols_kernel(
     G_collect = jnp.broadcast_to(G_trivial, (NFourier, NLayers, NQuad, NQuad))
     K_collect = jnp.broadcast_to(K_trivial, (NFourier, NLayers, NQuad))
     B_collect = jnp.zeros((NFourier, NLayers, NQuad), f64) if there_is_beam_source else None
-    G_inv_collect_0 = jnp.broadcast_to(G_trivial, (NLayers, NQuad, NQuad)) if there_is_iso_source else None
+    G_inv_mu_inv_0 = jnp.broadcast_to(K_trivial, (NLayers, NQuad)) if there_is_iso_source else None  # `G_trivial` is its own inverse
 
     if there_is_beam_source:
         asso_leg_table = _asso_leg_table_by_offset(jnp.append(mu_arr_pos, -mu0), NFourier, NLeg)
@@ -212,7 +206,7 @@ def _gen_and_part_sols_kernel(
     omega_times_Leg = ((scaled_omega_arr[:, None] / 2) * weighted_scaled_Leg_coeffs)[:, degrees]  # (NLayers, NFourier, NLeg)
     no_shortcut = jnp.any(jnp.abs(omega_times_Leg) > _SHORTCUT_THRESHOLD, axis=2).T              # (NFourier, NLayers)
 
-    diagnostics = dict(not_positive_definite=False, nonpositive_K_squared=False, resonant_not_at_node=False)
+    diagnostics = dict(not_positive_definite=False, nonpositive_K_squared=False)
     if S > 0:
         ns = no_shortcut[:S]                                                                     # (S, NLayers)
         # Batched over the (mode, layer) pairs of the first S Fourier modes
@@ -271,19 +265,14 @@ def _gen_and_part_sols_kernel(
         G_collect = G_collect.at[:S].set(jnp.where(ns[:, :, None, None], G_scat, G_trivial))
         K_collect = K_collect.at[:S].set(jnp.where(ns[:, :, None], K_arr, K_trivial))
         if there_is_iso_source:
-            G_inv_collect_0 = jnp.where(ns[0][:, None, None], jnp.linalg.inv(G_scat[0]), G_trivial)
+            # One N x N solve instead of the inverse of G; refer to the note for developers at the end of section 3.5.1
+            h = jnp.linalg.solve(eigenvecs_GmG_arr[0], M_inv[:, None])[..., 0] / 2                    # (NLayers, N)
+            G_inv_mu_inv_0 = jnp.where(ns[0][:, None], jnp.concatenate([h, -h], axis=-1), K_trivial)
         # --------------------------------------------------------------------------------------------------------------------------
 
         if there_is_beam_source:
             # The direct beam decays at the rate 1/mu0 in the layer of each (mode, layer) pair
             inv_mu0_arr = (1 / scaled_mu0_arr)[None, :, None]                                    # (1, NLayers, 1)
-            # The positive eigenvalues which equal 1/mu0 to within the threshold; their pairs are resonant
-            resonant_K = ns[:, :, None] & (jnp.abs(K_arr_pos - inv_mu0_arr) < _RESONANCE_THRESHOLD)
-            resonant = jnp.any(resonant_K, axis=-1)                                              # (S, NLayers)
-
-            # Warn if -1/mu0 is close to an eigenvalue (see section 3.5.1 of the Comprehensive Documentation)
-            at_node = jnp.any(jnp.abs(M_inv - inv_mu0_arr) < _RESONANCE_THRESHOLD, axis=-1)      # (1, NLayers)
-            diagnostics["resonant_not_at_node"] = jnp.any(resonant & ~at_node)
 
             # Solve for particular solution w.r.t. direct beam source (refer to section 3.5.1 of the Comprehensive Documentation)
             # --------------------------------------------------------------------------------------------------------------------------
@@ -295,23 +284,19 @@ def _gen_and_part_sols_kernel(
             X_sum = 2 * M_inv * jnp.einsum("slr, srn -> sln", X_temp[:, :, 1::2], asso_leg_odd)
             X_diff = -2 * M_inv * jnp.einsum("slr, srn -> sln", X_temp[:, :, 0::2], asso_leg_even)
 
-            # The reduction of order of section 3.5.1, with q = B_neg - B_pos and p = B_pos + B_neg.
-            LHS_arr = inv_mu0_arr[..., None] ** 2 * np.eye(N) - apb @ amb                        # (S, NLayers, N, N)
-            RHS_arr = inv_mu0_arr * X_diff - (apb @ X_sum[..., None])[..., 0]                    # (S, NLayers, N)
-            # If -1/mu0 equals an eigenvalue to rounding, e.g. when `mu0` is a quadrature node which a high Fourier mode
-            # barely scatters into or out of, the matrix is singular to working precision. The resonant pairs are solved
-            # instead in the eigenbasis of apb @ amb = Q diag(K^2) Q^-1, with Q = diag(1/t) L^-T V and Q^-1 = V^T L^T diag(t),
-            # dropping the resonant eigen-directions (a pseudoinverse); their matrices are replaced by the identity in the
-            # regular solve so that it is finite, as are its derivatives.
-            q_regular = jnp.linalg.solve(
-                jnp.where(resonant[..., None, None], np.eye(N), LHS_arr), RHS_arr[..., None]
-            )[..., 0]
-            inv_mu0_sq_m_K_sq = inv_mu0_arr**2 - K_squared_arr
-            d = jnp.where(resonant_K, 0, 1 / jnp.where(resonant_K, 1, inv_mu0_sq_m_K_sq))         # (S, NLayers, N)
-            in_eigenbasis = jnp.swapaxes(eigenvecs_V, -1, -2) @ (jnp.swapaxes(L, -1, -2) @ (t * RHS_arr)[..., None])
-            q_resonant = (eigenvecs_GmG_unnormalized @ (d[..., None] * in_eigenbasis))[..., 0]
-            q = jnp.where(resonant[..., None], q_resonant, q_regular)
-            p = (X_sum - (amb @ q[..., None])[..., 0]) / inv_mu0_arr
+            # Beam resonance: move each eigenvalue within `_RESONANCE_SHIFT` of 1/mu0 to exactly that far from it, then solve
+            # for B in the eigenbasis
+            K_minus_inv_mu0 = K_arr_pos - inv_mu0_arr
+            K_arr_pos = jnp.where(
+                jnp.abs(K_minus_inv_mu0) < _RESONANCE_SHIFT, inv_mu0_arr + jnp.copysign(_RESONANCE_SHIFT, K_minus_inv_mu0), K_arr_pos
+            )
+            K_collect = K_collect.at[:S].set(jnp.where(ns[:, :, None], jnp.concatenate((-K_arr_pos, K_arr_pos), axis=-1), K_trivial))
+            # G^-1 X from the N x N matrices `eigenvecs_GpG` and `eigenvecs_GmG` of section 3.4, then G times it in blocks
+            s = jnp.linalg.solve(eigenvecs_GpG_arr, X_sum[..., None])[..., 0]
+            d = jnp.linalg.solve(eigenvecs_GmG_arr, X_diff[..., None])[..., 0]
+            denom = (inv_mu0_arr - K_arr_pos) * (inv_mu0_arr + K_arr_pos)                        # |K - 1/mu0| >= `_RESONANCE_SHIFT`
+            p = (eigenvecs_GpG_arr @ ((inv_mu0_arr * s - K_arr_pos * d) / denom)[..., None])[..., 0]  # B_pos + B_neg
+            q = (eigenvecs_GmG_arr @ ((inv_mu0_arr * d - K_arr_pos * s) / denom)[..., None])[..., 0]  # B_neg - B_pos
             B_scat = jnp.concatenate([(p - q) / 2, (p + q) / 2], axis=-1)                        # (S, NLayers, NQuad)
             B_collect = B_collect.at[:S].set(jnp.where(ns[:, :, None], B_scat, 0))
             # --------------------------------------------------------------------------------------------------------------------------
@@ -320,7 +305,7 @@ def _gen_and_part_sols_kernel(
         G_collect,
         K_collect,
         B_collect,
-        G_inv_collect_0,
+        G_inv_mu_inv_0,
         asso_leg_table,
         omega_times_Leg * no_shortcut.T[:, :, None],
     )
