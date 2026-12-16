@@ -3,7 +3,6 @@ import scipy as sc
 import jax
 import jax.numpy as jnp
 from jax import lax
-import warnings
 from math import pi, factorial
 from functools import lru_cache
 
@@ -12,7 +11,7 @@ from functools import lru_cache
 # JAXDISORT computes in double precision (see `__init__.py`); these thresholds are tuned for it.
 _DTYPE = jnp.float64
 _SHORTCUT_THRESHOLD = 1e-8          # |omega * weighted Legendre coefficient| at or below which a (mode, layer) pair does not scatter
-_RESONANCE_THRESHOLD = 1e-12        # |eigenvalue + 1 / mu0| below which the particular solution is resonant (`docs/PORT_NOTES.md`)
+_RESONANCE_SHIFT = 1e-6             # Eigenvalues within this of 1 / mu0 are moved to exactly this from it (beam resonance)
 _IOTS_NEAR_SINGULAR = 0.01          # |1 - mu * rate| below which the integration of the source function uses `exprel`
 _IMS_TAYLOR_RADIUS = 1.0            # |z| below which the IMS correction evaluates phi2(z) by its Taylor series
 _MU_SNAP = 1e-8                     # |mu| below which the intensity is evaluated at |mu| = `_MU_SNAP`
@@ -20,7 +19,6 @@ _FOURIER_ERROR_FLOOR = 1e-8         # Relative magnitude below which the intensi
 _EXPREL_SERIES_CUTOFF = 0.1         # |x| below which `exprel` uses its Taylor series
 _EXPREL_SERIES_ORDER = 10           # Degree of that Taylor series; its truncation error is below 1e-19 at the cutoff
 _OMEGA_WARNING = 1e-6               # Warn if a delta-scaled single-scattering albedo exceeds 1 minus this
-_LEG_COEFF_WARNING = 0.95           # Warn if a delta-scaled Legendre coefficient exceeds this in magnitude
 # ----------------------------------------------------------------------------------------------------------------------------
 
 
@@ -816,22 +814,15 @@ def _legendre_p_all(n, x):
 
 def _snap_mu(mu):
     """Checks that the polar angle cosines ``mu`` (array) of the intensity functions of ``jaxdisort`` with
-    ``interpolate_mu=True`` are between -1 and 1 and returns them with those of ``|mu| < 1e-8`` at ``|mu| = 1e-8``,
-    with a warning; ``mu = 0`` goes to the upward hemisphere. Near 0 the ``tau``-derivative also loses accuracy.
+    ``interpolate_mu=True`` are between -1 and 1 and returns them with those of ``|mu| < 1e-8`` at ``|mu| = 1e-8``;
+    ``mu = 0`` goes to the upward hemisphere. Near 0 the ``tau``-derivative also loses accuracy.
     Concrete ``mu`` are checked and returned as a NumPy array; traced ``mu`` are only snapped."""
     if not _is_concrete(mu):
         return jnp.where(jnp.abs(mu) < _MU_SNAP, jnp.where(mu >= 0, _MU_SNAP, -_MU_SNAP), mu)
     mu = np.asarray(mu, dtype=float)
     if not np.all(np.abs(mu) <= 1):
         raise ValueError("mu values must be between -1 and 1.")
-    small = np.abs(mu) < _MU_SNAP
-    if np.any(small):
-        warnings.warn(
-            "mu values with |mu| < 1e-8 are evaluated at |mu| = 1e-8 (mu = 0 at 1e-8):"
-            + " the plane-parallel approximation is invalid near horizontal directions."
-        )
-        mu = np.where(small, np.where(mu >= 0, _MU_SNAP, -_MU_SNAP), mu)
-    return mu
+    return np.where(np.abs(mu) < _MU_SNAP, np.where(mu >= 0, _MU_SNAP, -_MU_SNAP), mu)
 
 
 

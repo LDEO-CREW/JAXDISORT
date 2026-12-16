@@ -3,7 +3,7 @@
 Each column: 16 layers graded toward the cloud top, 48 streams, 32 Fourier modes, a two-term Henyey-Greenstein phase
 function with 1536 moments, delta-M scaling with NT corrections, a Lambertian surface, and radiances at the top of the
 atmosphere at 24 polar angles and 2 azimuths. The forward model and a 7-parameter forward-mode Jacobian (the
-retrieval state) are timed after compilation, for a sweep of batch sizes, with PythonicDISORT 2.0.2 on one
+retrieval state) are timed after compilation, for a sweep of batch sizes, with PythonicDISORT 2.0.3 on one
 column for reference.
 
 Usage: python pydisotest/JAX_throughput.py --device {cpu,gpu} [--threads N] [--batches 1 8 64 256] [--out FILE]

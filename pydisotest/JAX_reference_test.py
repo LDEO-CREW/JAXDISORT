@@ -4,11 +4,11 @@ from JAXDISORT.subroutines import generate_diff_act_flux_funcs, Gauss_Legendre_q
 from math import pi
 import pytest
 
-PythonicDISORT = pytest.importorskip("PythonicDISORT")  # The reference: pip install PythonicDISORT==2.0.2
+PythonicDISORT = pytest.importorskip("PythonicDISORT")  # The reference: pip install PythonicDISORT==2.0.3
 from PythonicDISORT.subroutines import generate_diff_act_flux_funcs as reference_act_flux_funcs  # noqa: E402
 
 # ======================================================================================================
-# Test Problem JAX reference: JAXDISORT against PythonicDISORT 2.0.2, of which it is a port
+# Test Problem JAX reference: JAXDISORT against PythonicDISORT 2.0.3, of which it is a port
 # ======================================================================================================
 # Seeded random configurations over every feature combination; every output at random points, for each
 # `tau_derivative_order`, must agree with PythonicDISORT to 1e-10 relative to its largest value. The eigenproblem
@@ -118,9 +118,8 @@ def test_against_PythonicDISORT(seed):
 
 
 def test_resonance_against_PythonicDISORT():
-    # `mu0` at a quadrature node makes high Fourier modes, which barely scatter, resonant: PythonicDISORT solves their
-    # particular solutions by an SVD pseudoinverse and JAXDISORT by one in the eigenbasis. The two drop slightly
-    # different directions, so the outputs need only agree closely.
+    # `mu0` at a quadrature node makes high Fourier modes, which barely scatter, resonant: both move their eigenvalues
+    # within 1e-6 of 1/mu0 to 1e-6 from it (here 4, in modes 9 to 12 of the third layer)
     print()
     NQuad = 16
     tau_arr = np.array([0.5, 2.0, 4.0])
@@ -138,4 +137,4 @@ def test_resonance_against_PythonicDISORT():
     ):
         diff = np.max(np.abs(np.asarray(ours_value) - ref_value)) / np.max(np.abs(ref_value))
         print(f"{name}: relative difference {diff:.1e}")
-        assert diff < 1e-6
+        assert diff < RTOL

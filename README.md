@@ -2,7 +2,7 @@
 
 # Introduction
 JAXDISORT is the JAX port of [PythonicDISORT](https://github.com/LDEO-CREW/Pythonic-DISORT)
-2.0.2, a Discrete Ordinates Solver for the (1D) Radiative Transfer Equation
+2.0.3, a Discrete Ordinates Solver for the (1D) Radiative Transfer Equation
 in a plane-parallel, horizontally homogeneous atmosphere, with optional pseudo-spherical correction for a low sun,
 based on Stamnes' FORTRAN DISORT. JAXDISORT has every feature of PythonicDISORT and the same interface, and adds:
 
@@ -157,8 +157,6 @@ Work in progress:
   instead of LAPACK's banded LU (`dgbsv`), which JAX does not have; any threshold is accepted (PythonicDISORT requires
   at least 3). In the Fourier mode 0 of nearly conservative scattering it is up to about 100
   times less accurate than `dgbsv` (but the errors remain negligible: max 1e-12).
-* Particular solutions of the direct beam which are resonant (`-1/mu0` within 1e-12 of an eigenvalue, e.g. `mu0` at a
-  quadrature node) use a pseudo-inverse in the eigenbasis instead of an SVD pseudo-inverse due to JIT limitations.
 * The `cache_asso_leg` argument is removed (jit-compilation effectively caches).
 * Outputs are JAX arrays; scalar outputs, such as the Fourier error, are 0-d arrays.
 * Added `subroutines.exprel` (JAX port of `scipy.special.exprel`).
@@ -166,7 +164,7 @@ Work in progress:
   cannot trace (*swap to other integration methods?*).
 
 ## Tests
-With PyTest and PythonicDISORT 2.0.2 installed (`pip install ".[pytest]"`), run `pytest` in the `pydisotest` directory.
+With PyTest and PythonicDISORT 2.0.3 installed (`pip install ".[pytest]"`), run `pytest` in the `pydisotest` directory.
 By default it runs `JAX_*_test.py` except `JAX_reference_test.py` (takes a long time); `pytest --jaxdisort-tests=reference` adds
 `JAX_reference_test.py` and `pytest --jaxdisort-tests=all` runs every test, including those of PythonicDISORT.
 The tests `JAX_*_test.py` add:
@@ -196,7 +194,7 @@ GitHub Actions runs the default selection, eagerly; it has no GPU, so `JAX_gpu_t
 * `numpy >= 2.2`
 * `scipy >= 1.15.0`
 * `jax >= 0.12.1`
-* (OPTIONAL) `pytest >= 6.2.5` and `PythonicDISORT == 2.0.2` (Required to run the tests, see *Tests*)
+* (OPTIONAL) `pytest >= 6.2.5` and `PythonicDISORT == 2.0.3` (Required to run the tests, see *Tests*)
 
 ## Compatibility
 JAXDISORT runs wherever JAX runs, on CPUs and, with the corresponding JAX installation, on GPUs.
