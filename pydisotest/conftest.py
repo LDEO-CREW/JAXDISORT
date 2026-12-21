@@ -14,6 +14,8 @@ jax.config.update(
     os.environ.get("JAXDISORT_COMPILATION_CACHE", os.path.expanduser("~/.cache/jaxdisort_compilation")),
 )
 jax.config.update("jax_persistent_cache_min_compile_time_secs", 0.5)
+# Every test computes on the CPU unless it places its inputs on a GPU itself (JAX_gpu_test.py)
+jax.config.update("jax_default_device", jax.devices("cpu")[0])
 
 
 @pytest.fixture(autouse=True)
