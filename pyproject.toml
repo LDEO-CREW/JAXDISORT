@@ -24,7 +24,11 @@ classifiers = [
 
 [project.optional-dependencies]
 cuda13 = ["jax[cuda13]>=0.12.1"]
-pytest = ["pytest >= 6.2.5", "PythonicDISORT==2.0.3"]
+pytest = ["pytest >= 6.2.5", "PythonicDISORT==2.0.3", "miepython>=3.4"]
+retrieval = ["miepython>=3.4", "netCDF4", "matplotlib"]
+
+[tool.setuptools.package-data]
+JAXDISORT = ["data/*.csv"]
 
 [project.urls]
 "Homepage" = "https://github.com/LDEO-CREW/JAXDISORT"

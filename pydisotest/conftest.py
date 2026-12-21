@@ -45,15 +45,18 @@ def pytest_addoption(parser):
         "--jaxdisort-tests",
         default="jax",
         choices=("jax", "reference", "all"),
-        help="jax (default; GitHub Actions): JAX_*_test.py except JAX_reference_test.py. reference: JAX_*_test.py."
-        " all: every *_test.py, including the tests of PythonicDISORT. Test files named on the command line always run.",
+        help="jax (default; GitHub Actions): JAX_*_test.py except JAX_reference_test.py, and the fast tests of the"
+        " retrieval (layers_test.py, retrieval_oe_test.py). reference: these and JAX_reference_test.py. all: every"
+        " *_test.py, including the tests of PythonicDISORT and the retrieval test (retrieval_test.py: about 50 minutes on"
+        " 6 cores, with the workspace data). Test files named on the command line always run.",
     )
 
 
 def pytest_ignore_collect(collection_path, config):
     name, tests = collection_path.name, config.getoption("--jaxdisort-tests")
     if tests != "all" and name.endswith("_test.py"):
-        return not name.startswith("JAX_") or (tests == "jax" and name == "JAX_reference_test.py") or None
+        fast = name.startswith("JAX_") or name in ("layers_test.py", "retrieval_oe_test.py")
+        return not fast or (tests == "jax" and name == "JAX_reference_test.py") or None
 
 
 def pytest_configure(config):

@@ -9,7 +9,7 @@ against it. This file records the decisions behind the port, the measurements th
 |---|---|---|
 | Stage 1, Part 1 (`main`) | Feature-for-feature float64 port; traceable by `jit`/`vmap`/`grad`; GPU | Complete (2026-12-12, commit 75754f9; see Verification) |
 | Stage 1, Part 2 (branch `f32`) | float32 version, thresholds and tolerances re-tuned against Stamnes' FORTRAN DISORT (single precision, via pyDISORT), and the float64 study | Explored 2026-12-13, then deferred by the user (see *Part 2*) |
-| Stage 2 (branch `retrieval`) | Retrieval-specific version: top-of-atmosphere radiances only, the retrieval machinery | Complete (2026-12-16); see the branch's `docs/PORT_NOTES.md`, *Stage 2*, and `docs/RETRIEVAL.md` |
+| Stage 2 (branch `retrieval`) | The retrieval machinery, on `jaxdisort` (rebuilt on `main` 2026-12-21) | Complete (2026-12-16; rebuilt 2026-12-21); see *Stage 2* and `docs/RETRIEVAL.md` |
 
 ## Decisions (2026-12-12)
 
@@ -246,3 +246,189 @@ in `~/ext/f32study`), against Stamnes' DISORT 4.0.99 in single precision (which 
   1/64 (0.58 against 37.4).
 - **When resumed**: the test tolerances (measured, listed on the branch) and whether the two process-wide JAX settings
   above are scoped to JAXDISORT's functions.
+## Stage 2 (branch `retrieval`)
+
+The branch is `main` and the retrieval pipeline built on `jaxdisort`; it replaces earlier retrieval code, and fixes to
+the solver reach it by merging `main`. Stage 2 builds and tests the pipeline; it runs no campaigns. The method is in
+`docs/RETRIEVAL.md`, the analysis of layering and stream errors in `docs/LAYERING_AND_STREAMS.md`. Study scripts and
+data live outside the repository, in the workspace's `stage2_runs/`.
+
+**Decisions** (user, 2026-12-14 to 2026-12-21; the evidence is in the sections named):
+- The retrieval runs on `main`'s `jaxdisort`, not on a pruned copy of it (*Forward*).
+- Adaptive layering is purely an optimization of the interpolating layers between the fixed knots and must earn its
+  keep against fixed layering in a comprehensive study. Adopted: per-run tiers, in steps of ×1.5, and the corrected
+  forward with 16 streams and k = 2. Not adopted: SHDOMPP-style splitting, Richardson pairs, the correction's stream
+  count chosen per case (*Layering*).
+- ε = 0.1 posterior σ (*Layering*).
+- Node selection is the hybrid rule: the residual test decides whether to add nodes, greedy decides where.
+- The curvature penalty is ported in its adiabat-neutral form only, disabled (λ = 0).
+- No re-meshing (*Re-meshing*).
+- The LM runs per profile on the host; an LM batched over pixels is a TODO.
+- 64 streams and 32 Fourier modes; 32 views generated outside 5° of backscatter (glory geometries are operationally
+  rare), and 8 more in their gaps for the truths (*Streams, Fourier modes and views*).
+- "Operationally sufficient" accuracy is, for now, a retrieval bias of at most about 0.3 posterior σ under the
+  instrument-only noise model; judging it against an operational S_ε with forward-model terms is a TODO.
+- The instrument-only noise model (2 % per band, 0.5 % independent) stays the baseline; forward-model error terms (3D
+  effects, inhomogeneity, gases, streams) would be a separate, labelled experiment.
+- Truth radiances are the most accurate computable, converged in layers and streams with the phase function resolved,
+  so that their accuracy is not an issue (*Truth radiances*).
+
+**Forward** (2026-12-21). `retrieval_oe.RetrievalForward` evaluates `jaxdisort` (`f_arr`, `NT_cor=True`,
+`BDRF=[albedo]`, `interpolate_mu=True`) at τ = 0 along the views. From 2026-12-14 the branch had run a copy of the
+solver pruned to these outputs, with geometry tables precomputed in NumPy (`toa.py`; kept on branch `retrieval-toa`),
+equal to `jaxdisort` to 2e-13 (`stage2_runs/proto/toa_vs_main`):
+
+| | pruned | `jaxdisort` |
+|---|---|---|
+| one CPU core, 64 streams, 32 modes, 32 views, 1 band; 16 / 32 layers: forward | 0.300 / 0.611 s | 0.312 / 0.653 s |
+| the same, 5-parameter Jacobian | 1.27 / 2.68 s | 1.30 / 2.78 s |
+| compile on one core, forward / Jacobian (16 layers) | 6.0 / 12.5 s | 10.4 / 18.4 s |
+| A100, 48 streams, 16 layers, 24 views; columns/s, forward / 7-parameter Jacobian: batch 1 | 157 / 79 | 108 / 68 |
+| batch 32 | 980 / 290 | 861 / 270 |
+| batch 128 | 1254 / 297 (peak 18.5 GB) | 1214 / 282 (23.4 GB) |
+
+The eigen step and block Thomas, which both share, take 76–82 % of a call on one core. A 2–6 % gain per call does not
+pay for a second solver: the persistent compilation cache absorbs the compile times, operations need isotropic sources
+(thermal emission at 3.7 µm) and BRDFs, which `jaxdisort` has, and one solver lets fixes reach the branch by merge.
+The rebuilt forward equals the pruned one to REBUILD_CHECK (`stage2_runs/rebuild_check`).
+
+**Retrieval machinery** (2026-12-14). Ported and rewritten to the branch's conventions:
+- Modules: `optics_table` (the Mie table), `noise_model`, `vocals_io`, `osse_config` (the observing system and the
+  signature that gates every cache), `layers` (the layering and its error estimate), `retrieval_oe` (the forward model
+  on `jaxdisort`; priors; the LM; the hybrid test and greedy selection; the posterior; W1 and the best-fit
+  adiabat), `runtime_setup` (core pinning, slot registry under `~/.jaxdisort_core_slots`).
+- `scripts/retrieval_worker.py`, one profile end to end: the v_e error term (optional), the τ_bot pre-retrieval, the
+  two-point retrieval, the hybrid test and greedy selection at the two-point solution, and the multi-point retrieval
+  if the test fires. Each retrieval runs to the campaign stop, the LM's ordinary rules (no step lowers J, J falls by
+  less than 1 %, the step is below 2e-3 relative, or 12 iterations), then on to the tight stop, the Newton decrement
+  √(gᵀH⁻¹g) ≤ ε/3 (or 20 more iterations), so that its answer does not depend on where the optimizer stopped; the
+  candidate pool is built at the tight solution. Every stage is stored atomically, keyed on its configuration, and
+  every LM run checkpoints each iteration, with its convergence, so a converged run resumes as converged. The
+  sidecars record the layering and its error at each solution.
+- `generate_osse_radiances.py` (*Truth radiances*); `retrieval_analysis.py`; `plot_retrieved_profile.py` (the standard
+  r_e(τ) figure); `export_truth_bundle.py`, which writes the profiles read from the VOCALS-REx flight netCDFs as one
+  npz bundle that `vocals_io.load_all_profiles` reads in their place (`VOCALS_DATA`), so that machines without the
+  netCDFs can run the workers.
+- Tests: the fast suite (`pytest`) adds `layers_test.py` (TESTS_LAYERS) and `retrieval_oe_test.py` (TESTS_OE) to
+  `main`'s; the retrieval test is opt-in (*Retrieval test*). The hybrid test is checked on
+  forward-modeled kinked C-shapes: the adiabat with r_e lowered by a fraction at the top, r_e⁵-linear down to a kink
+  at τ = 1. In a 4-band, 12-view system with 1 % noise, the adiabat fires neither criterion, the insertion criterion
+  fires from a C between 10 % and 20 % deep, the χ² gate from one between 30 % and 40 % (`stage2_runs/proto/
+  c_threshold`). In the 2-band, 4-view system of the other tests, no C fires either, up to the 54 % that the table's
+  r_e range allows (χ² 5.3 against a gate of 6.1; best predicted Δχ² 0.34). Greedy's implementation is checked
+  against its definition: at each step its choice is the candidate whose addition, recomputed directly, most raises
+  the DOFS.
+
+**Layering** (Steps 2–3, 2026-12-14/15; the corrected forward from 2026-12-16). Discrete ordinates need homogeneous
+layers, and the profile is continuous: r_e⁵ is linear in s = τ/τ_bot between the knots (the nodes and the base).
+Every knot is a layer edge; the interpolating layers between knots only resolve the profile. A layering's error is
+estimated in noise units by (4/3)‖S_ε^(−1/2)(y_L − y_2L)‖₂, with every layer halved in y_2L (the Richardson estimate of
+a second-order discretization, `layers.layering_error`; `LAYERING_AND_STREAMS.md`, section 2). For a well-fitting
+retrieval it bounds the bias in posterior σ, in every direction, to first order. Methods compared against converged
+references on 110 retrieval states of the 12 test profiles (two-point, multi-point, re-mesh and oracle solutions,
+noise-free and noisy), 375 synthetic states, 84 adiabats, the candidate-pool states and the 125 truths
+(`stage2_runs/study`):
+- **Placement.** Step 2 put 32 interpolating layers at edges τ_bot·u² for u in equal steps, finer at the top where the
+  reflectances are most sensitive, each layer carrying the optics at its midpoint. Edges at equal steps of
+  ln(0.35 + 0.55τ) do better: 0.35 + 0.55τ is the observing system's depth resolution (`RETRIEVAL.md`, *Node
+  selection*), so every layer spans the same share of a resolution width; the knots are kept and each knot interval
+  gets at least one layer. The one layer count that meets ε = 0.1 on all 110 states is 48 this way, against 65 for u²
+  with 2 Gauss points and 97 for u² at the midpoint.
+- **Depth resolution.** 0.35 + 0.55τ was fitted to the half-mass widths of the averaging-kernel rows at τ 0–8 of 4 thick
+  clouds, with 24 views and the earlier forward model. Refitted with 32 views and 64 streams (2026-12-21;
+  `stage2_runs/refit`, state ln r_e on the truth samples down to τ 8, linearized at the truth): 0.351 + 0.570τ on the
+  same 4 profiles, 0.355 + 0.578τ on 11; over the variants (the prior's correlation length 0.5 or 0.05, τ_bot fixed or
+  retrieved) 0.31–0.37 + (0.53–0.60)τ. On the 11 profiles the old line misfits the widths by at most 1.10 times the
+  refit's root mean square, so it is kept.
+- **Gauss points.** Averaging each layer's ω and ωχ_ℓ over 2 Gauss points cut the layers needed 1.3–2 times at no
+  measurable cost (+0.1 % of a forward at 50 layers); 3 points gained nothing.
+- **Per-run tiers** (adopted; `retrieval_oe.choose_layering`, `gauss_newton_oe`, `layers.tier`). Layer counts come
+  from the ladder 8, 12, 16, 24, 32, 48, … (`layers.LADDER`, steps of ×1.5 and ×4/3: two interleaved doublings, so that
+  every count's halving is on it). Each LM run starts from `START_LAYERS` = 16: the estimate there predicts, for a
+  second-order error, the coarsest count that meets ε; a coarser count is tried once and kept if it meets ε, a finer
+  one taken while the estimate exceeds ε. The run holds that layering, since the LM needs a smooth forward; while the
+  error at its solution exceeds ε, the run goes on at the count the estimate predicts. The estimate bounds the bias
+  only for a good fit: at 10 stored solutions the shift from 32 to 64 layers was 0.82–1.15 of the estimate for
+  χ² ≤ 2.4, but 1.2–4.0 for χ² 21–64, as the Jacobian's layering error times the residual adds to it. So each stage's
+  answer also gets the full first-order check (`layering_shift`), and the tight stop goes on at the count it predicts
+  while it exceeds ε. A batched LM would group pixels by node and layer count.
+- **SHDOMPP-style splitting** (not adopted). After Evans' `shdompp.f90`: from the knots, every layer whose halving
+  moves the reflectances by more than a threshold is split, round after round. It costs 27–315 forwards per case,
+  about one LM run, and ends with no fewer layers than per-run tiers, at arbitrary counts (more compiled shapes).
+- **Richardson pairs** (not adopted): the forward (4 y_2T − y_T)/3. Its error is a median 5 % (1–19 %) of its 2T
+  member's, but a pair cannot estimate its own error: checked by the 2T member's estimate it costs 1.5 times a single
+  tier; unchecked, half.
+- **The corrected forward** (adopted 2026-12-21: `RetrievalForward(correction=(16, 2))`,
+  `osse_config.LAYER_CORRECTION`). When a low stream count N_lo has nearly the same layering error as 64 streams
+  (`LAYERING_AND_STREAMS.md`, section 3), G(L) = F_64[q_L] + F_{N_lo}[q_{2^k L}] − F_{N_lo}[q_L] corrects the
+  64-stream forward's layering error with the cheap model. With N_lo = 16 and k = 3 (2026-12-16) it needed half the
+  64-stream layers or fewer at the uncorrected forward's reliability; end to end the retrieval took 0.65 of the
+  uncorrected forward's time with a warm compilation cache, 0.89 cold.
+- **The stream count of the correction, and the tier ladder** (2026-12-21; `LAYERING_AND_STREAMS.md`, section 6.3).
+  Choosing N_lo per case by checking that its layering error agrees with the next stream count's does not beat a fixed
+  N_lo = 16 (total per-call work 0.44–0.51 of the uncorrected forward's with k = 2, which does as well as k = 3). Tiers
+  in steps of ×1.5 cut the work by 16–19 % for the uncorrected forward and 6–16 % for the corrected one, with twice the
+  compiled layer counts. Together, 0.38–0.48 of the uncorrected forward's work on ×2 tiers.
+- **ε = 0.1** posterior σ. In radiance, ε = 0.03 was 0.001–0.01 % (an error spread over the 288 measurements, or in
+  one), against the 0.1–1 % that matters in operations; 0.1 is 0.002–0.04 % and adds at most 1 % to the error
+  variance, with about half the layers (per-run counts averaging 24.9 against 48.5 on 110 states).
+
+**Re-meshing** (Step 5, 2026-12-15, at 48 streams; `stage2_runs/remesh`, `stage2_runs/proto/remesh_study.py`). Does
+node selection depend enough on where it is linearized to need re-meshing? For each case: the pipeline (the hybrid
+test and greedy at the two-point solution, then the multi-point retrieval A); one re-mesh (greedy again at A's
+solution, then the retrieval B on the new nodes), iterated to a fixed point or 3 passes; and the oracle (greedy at the
+truth). All retrievals start from the same point with the same prior. 96 runs: the 12 test profiles, 33 kinked
+C-shapes (τ_bot 3, 8 and 20; kinks at τ 0.5–4; r_e lowered 15–50 % at the top) and 3 adiabats, each noise-free and
+with one noise draw.
+
+| | test profiles, noise-free / noisy | C-shapes, noise-free / noisy |
+|---|---|---|
+| the hybrid test fires | in 3 / 4 of 12 | in 32 / 32 of 33 |
+| one re-mesh changes the nodes | in all of these; shift median 0.5 / 1.0 resolution widths | in all; about 1 width |
+| ... and moves the retrieval (posterior σ, median) | 1.3 / 2.3 | 6.8 / 8.8 (over 1 σ in 32 / 31) |
+| W1 of B over that of A, median (better in) | 0.98 (2 of 3) / 1.23 (0 of 4) | 0.89 (17 of 32) / 2.15 (12 of 32) |
+| the same after the last pass | 1.10 / 1.23 | 0.92 (17) / 0.92 (18) |
+| a fixed point within 3 passes | 2 of 3 / 3 of 4 | 7 / 4 of 32 (2 cycles each) |
+| W1 of the oracle over that of A, median (better in) | 1.04 (0 of 2) / 0.78 (2 of 3) | 1.05 (12 of 27) / 1.11 (10 of 28) |
+| one re-mesh costs, of the pipeline | 0.62 / 0.55 | 0.52 / 0.61 |
+
+The adiabats never fired the test. Selection does depend on the linearization point, since re-meshing moves the
+C-shape retrievals by many σ, but re-meshing does not turn that into better retrievals, rarely converges and costs
+about half a pipeline per pass; even selection at the truth retrieves no better.
+
+**Streams, Fourier modes and views** (Step 6, 2026-12-15/16; `stage2_runs/nquad`, `stage2_runs/separability`,
+`stage2_runs/streams_literature.md`).
+- Modes. With the TMS term carrying all of the single scattering (*ToA forward*), 32 modes are within 7e-9 (relative)
+  of 48 at 48 streams, and within 0.003 noise units of 64 at 64 streams (24 modes: 0.12; 16: 0.78; 22 realistic
+  states, 32 views).
+- Streams. Against 256 streams (224 → 256 moved a median 0.12 noise units), linearized at the 12 test answers, 48
+  streams bias them a median 0.19 posterior σ (at most 0.79), 64 streams 0.13 (0.45) and 96 streams 0.08 (0.17), at
+  21 views outside the glory; with the 3 views within 3° of backscatter, 48 streams reach 3.1 σ. At the 32 views, 64
+  streams err a median 2.2 noise units (at most 3.8), 0.24 % in radiance (at most 0.62 %), and bias the answers a
+  median 0.26 σ (at most 0.59). The error is largest in thin clouds, the non-absorbing bands and at scattering angles
+  of 160–175°: multiple scattering near backscatter, which TMS does not correct.
+- Practice (`LAYERING_AND_STREAMS.md`, section 4): DISORT's documentation advises at least 16 streams for intensities
+  and libRadtran defaults to 16; the MODIS Collection 6 cloud tables use 64, with exact single scattering; TMS
+  reflectances of a water cloud err 0.26–0.44 % at 16–128 streams, flattening near the glory and cloudbow (Korkin et
+  al. 2012), as ours do (0.24 % at 64); benchmarks run 360–720 streams. 256 streams are not converged where δ-M still
+  truncates the phase function: the largest droplets need 512–1024 streams at 0.55–1.24 µm, and 256 → 512 moved the
+  reflectances by up to 0.39 noise units on a large-droplet profile at 0.55 µm (512 → 1024: 0.015).
+- Cost on one core (9 bands, 32 layers, forward / 5-parameter Jacobian): 48 streams and 32 modes 2.5 / 10.7 s, 64 and
+  32 4.4 / 19.1 s, 96 and 32 10.4 / 63.0 s; linear in the layers and in the modes.
+
+**Truth radiances** (`generate_osse_radiances.py`; `data/osse_radiances_do_9band_ve0.029.npz`, signature
+ffbe8be1a91fee50). Discrete ordinates through each in-situ profile, every sample a knot, with the layering converged
+(error estimate ≤ 0.01 noise units), a stream correction to 256 streams and 96 Fourier modes at the start layering, and
+its resolved part where 256 streams still truncate the phase function (truncation fraction above 1e-6: 512 streams at
+0.55–1.24 µm, 1024 at 0.55 µm for the largest droplets; on 4 layers, which moves it by at most 0.0003 noise units
+against 32). Their errors are negligible: computed directly at 256 streams on four profiles the truths differ from the
+composed ones by at most 0.02 noise units (6e-5 relative), against the retrieval's own 64-stream error of a median 2.2
+noise units. The resolved part moved them by a median 0.05 noise units (at most 0.7) and left the 64-stream error
+unchanged.
+
+**Retrieval test** (`pydisotest/retrieval_test.py`, opt-in: name the file, or `--jaxdisort-tests=all`). The worker
+end to end on 12 test profiles (the thinnest, the thickest and the most jagged), noise-free, one pinned core each, 6
+at once, with the persistent compilation cache; then three checks: every profile is retrieved and both stages'
+answers meet the layering tolerance in full; each final answer moves by at most ε + 2ε/3 posterior σ when re-solved,
+from itself, on every layer halved twice (ε for the layering, ε/3 for each of the two tight stops); the analysis and
+the standard figures run. RETRIEVAL_TEST_RESULT

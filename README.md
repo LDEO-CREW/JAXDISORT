@@ -1,5 +1,15 @@
 [![Run PyTests](https://github.com/LDEO-CREW/JAXDISORT/actions/workflows/continuous_integration.yml/badge.svg)](https://github.com/LDEO-CREW/JAXDISORT/actions/workflows/continuous_integration.yml)
 
+**Branch `retrieval`**: JAXDISORT as on `main`, and the retrieval of cloud droplet effective-radius profiles r_e(τ) from
+multi-band, multi-angle reflectances at the top of the atmosphere (an observing-system simulation on VOCALS-REx in-situ
+profiles). `JAXDISORT.retrieval_oe` holds the forward model on `jaxdisort`, optimal estimation by Levenberg-Marquardt,
+the hybrid node selection and the posterior diagnostics, with `layers`, `optics_table`, `noise_model`, `vocals_io`,
+`osse_config` and `runtime_setup`. The scripts in `scripts/` run one profile end to end (`retrieval_worker.py`), make
+the truth radiances (`generate_osse_radiances.py`) and analyze and plot the results; `pip install ".[retrieval]"` adds
+what they need. The method is in `docs/RETRIEVAL.md`; status, decisions and measurements are in `docs/PORT_NOTES.md`,
+*Stage 2*. `pytest pydisotest/retrieval_test.py` runs the retrieval test, the 12 test profiles end to end, which needs
+the workspace data.
+
 # Introduction
 JAXDISORT is the JAX port of [PythonicDISORT](https://github.com/LDEO-CREW/Pythonic-DISORT)
 2.0.3, a Discrete Ordinates Solver for the (1D) Radiative Transfer Equation
@@ -165,8 +175,10 @@ Work in progress:
 
 ## Tests
 With PyTest and PythonicDISORT 2.0.3 installed (`pip install ".[pytest]"`), run `pytest` in the `pydisotest` directory.
-By default it runs `JAX_*_test.py` except `JAX_reference_test.py` (takes a long time); `pytest --jaxdisort-tests=reference` adds
-`JAX_reference_test.py` and `pytest --jaxdisort-tests=all` runs every test, including those of PythonicDISORT.
+By default it runs `JAX_*_test.py` except `JAX_reference_test.py` (takes a long time), and on this branch the fast tests
+of the retrieval (`layers_test.py`, `retrieval_oe_test.py`); `pytest --jaxdisort-tests=reference` adds
+`JAX_reference_test.py` and `pytest --jaxdisort-tests=all` runs every test, including those of PythonicDISORT and the
+retrieval test.
 The tests `JAX_*_test.py` add:
 * `JAX_reference_test.py`: every output against PythonicDISORT, of which JAXDISORT is a port, over random
   configurations of every feature combination;
