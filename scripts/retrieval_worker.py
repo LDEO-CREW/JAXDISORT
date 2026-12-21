@@ -58,8 +58,8 @@ TAU_BOT_OK = (0.3, 100.0)                      # Profiles outside are segmentati
 def config_key(index):
     """Everything a stored stage depends on: a stage stored under another key is recomputed."""
     optics = Path(RETRIEVAL_OPTICS_CACHE).name if RETRIEVAL_OPTICS_CACHE else "self"
-    return (f"v2|sig{oc.signature()[1]}|idx{index}|opt{optics}|noise{oc.NOISE_SPEC}|seed{NOISE_SEED}|l{CORR_LENGTH}"
-            f"|curv{CURVATURE_LAMBDA}|eps{oc.LAYER_EPS}|gauss{oc.N_GAUSS}|start{oc.START_LAYERS}|corr{oc.LAYER_CORRECTION}"
+    return (f"v3|sig{oc.signature()[1]}|idx{index}|opt{optics}|noise{oc.NOISE_SPEC}|seed{NOISE_SEED}|l{CORR_LENGTH}"
+            f"|curv{CURVATURE_LAMBDA}|eps{oc.LAYER_EPS}|gauss{oc.N_GAUSS}|corr{oc.LAYER_CORRECTION}"
             + (f"|ve{VE_ERROR_SIGMA}:{Path(VE_ERROR_TABLE).name}" if VE_ERROR_TABLE else ""))
 
 
@@ -69,7 +69,7 @@ def retrieve(fwd, y, Se, grid, x_a, Sa, x0, out_prefix, tag, curvature_lambda):
     tolerance the tight stop rerun on the layer count it predicts (section Forward). Returns both results and that
     bias."""
     kw = dict(curvature_lambda=curvature_lambda, eps=oc.LAYER_EPS)
-    s_edges = roe.choose_layering(fwd, x0, grid, Se, oc.LAYER_EPS, oc.START_LAYERS)
+    s_edges = roe.choose_layering(fwd, x0, grid, Se, oc.LAYER_EPS)
     stop = roe.gauss_newton_oe(fwd, y, grid, s_edges, x_a, Sa, Se, x0=x0, checkpoint_path=f"{out_prefix}_{tag}",
                                **kw, **GN_KW)
     tight = roe.gauss_newton_oe(fwd, y, grid, stop.s_edges, x_a, Sa, Se, x0=stop.x,
@@ -181,11 +181,11 @@ def main(index, out_prefix):
             if VE_ERROR_TABLE:
                 # The v_e error term (section Error model): K_ve by the difference to the table at another v_e, at
                 # the climatological adiabat with the pre-retrieved tau_bot
-                tau_pre = roe.retrieve_tau_bot(fwd, y, Se, clim, roe.TWO_POINT, oc.LAYER_EPS, oc.START_LAYERS)
+                tau_pre = roe.retrieve_tau_bot(fwd, y, Se, clim, roe.TWO_POINT, oc.LAYER_EPS)
                 table_ve = ot.load_table(VE_ERROR_TABLE)
                 fwd_ve = oc.build_forward(oc.bands_of(table_ve), "retrieval")
                 x = roe.make_climatology_prior(roe.TWO_POINT, dict(clim, tau_bot_mean=tau_pre[0]))[0]
-                s_edges = layers.depth_resolution_edges(np.r_[roe.TWO_POINT, 1.0], tau_pre[0], oc.START_LAYERS)
+                s_edges = roe.choose_layering(fwd, x, roe.TWO_POINT, Se, oc.LAYER_EPS)
                 Se_ve, K_ve = roe.parameter_error_cov(
                     fwd.forward(x, roe.TWO_POINT, s_edges), fwd_ve.forward(x, roe.TWO_POINT, s_edges),
                     float(table_ve["v_eff"]) - float(table["v_eff"]), VE_ERROR_SIGMA)
@@ -199,7 +199,7 @@ def main(index, out_prefix):
             # 1. The two-point retrieval
             if z2 is None:
                 if tau_pre is None:
-                    tau_pre = roe.retrieve_tau_bot(fwd, y, Se, clim, roe.TWO_POINT, oc.LAYER_EPS, oc.START_LAYERS)
+                    tau_pre = roe.retrieve_tau_bot(fwd, y, Se, clim, roe.TWO_POINT, oc.LAYER_EPS)
                 x_a, Sa = prior(roe.TWO_POINT)
                 x0 = roe.make_climatology_prior(roe.TWO_POINT, dict(clim, tau_bot_mean=tau_pre[0]), CORR_LENGTH)[0]
                 stop, res, shift = retrieve(fwd, y, Se, roe.TWO_POINT, x_a, Sa, x0, out_prefix, "2pt", 0.0)
@@ -214,7 +214,7 @@ def main(index, out_prefix):
             # selection)
             x2 = np.asarray(z2["x_hat_log"], float)
             s_cand = roe.resolution_candidates(roe.TWO_POINT, float(np.exp(x2[-1])))
-            pool = roe.candidate_pool(fwd, x2, roe.TWO_POINT, s_cand, Se, oc.LAYER_EPS, int(z2["n_layers"]))
+            pool = roe.candidate_pool(fwd, x2, roe.TWO_POINT, s_cand, Se, oc.LAYER_EPS)
             test = roe.hybrid_test(pool, s_cand, y, z2["Fx"], Se, prior, x2.size, NOISE_SEED is not None)
             sel, info = roe.greedy_nodes(pool, Se, prior)
             grid = pool.s[sel]

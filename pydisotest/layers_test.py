@@ -78,14 +78,14 @@ def test_tiers():
 
 def test_choose_layering(table):
     """The layering a retrieval starts on meets the tolerance at its state: a loose tolerance takes the coarsest tier, a
-    tight one the tier its error at the start count predicts, or a finer one."""
+    tight one the tier the error of the coarsest predicts, or a finer one."""
     x, s_nodes = np.log([11.0, 9.0, 5.0, 20.0]), np.array([0.0, 0.6])
     Se = (0.005 * 0.3) ** 2 * np.eye(10)
     fwd = make_fwd(table)
     error = lambda e: layers.layering_error(fwd.forward(x, s_nodes, e), fwd.forward(x, s_nodes, layers.halved(e)), Se)
     e16 = error(layers.depth_resolution_edges([0.0, 0.6, 1.0], 20.0, 16))
-    loose = roe.choose_layering(fwd, x, s_nodes, Se, 8 * e16, 16)
-    tight = roe.choose_layering(fwd, x, s_nodes, Se, e16 / 8, 16)
+    loose = roe.choose_layering(fwd, x, s_nodes, Se, 8 * e16)
+    tight = roe.choose_layering(fwd, x, s_nodes, Se, e16 / 8)
     assert loose.size - 1 == 8 and error(loose) <= 8 * e16
     assert tight.size - 1 in layers.LADDER and tight.size - 1 >= 48 and error(tight) <= e16 / 8
 

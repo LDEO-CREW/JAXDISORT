@@ -193,26 +193,17 @@ class RetrievalForward:
 MIN_LAYERS = 8                 # the coarsest layering
 
 
-def choose_layering(fwd, x, s_nodes, Se, eps, n_layers):
+def choose_layering(fwd, x, s_nodes, Se, eps):
     """The layer edges (`layers.depth_resolution_edges`) a retrieval from the log state ``x`` on the grid ``s_nodes``
-    starts on and holds. The layering error at the count of `layers.LADDER` nearest above ``n_layers`` (and the knot
-    intervals) predicts, for a second-order error, the coarsest count that meets ``eps``: a coarser one is tried once
-    and kept if it meets ``eps``; a finer one is taken while the error exceeds ``eps`` (`docs/RETRIEVAL.md`, section
-    Forward)."""
+    starts on and holds: the coarsest count of `layers.LADDER` (at least `MIN_LAYERS` and the knot intervals), and
+    while the layering error exceeds ``eps``, the count that error predicts (`docs/RETRIEVAL.md`, section Forward)."""
     x = fwd.clamp(x, len(s_nodes))
     knots, tau_bot = np.append(s_nodes, 1.0), float(np.exp(x[-1]))
     edges = lambda n: layers.depth_resolution_edges(knots, tau_bot, n)
-    error = lambda n: layers.layering_error(fwd.forward(x, s_nodes, edges(n)),
-                                            fwd.forward(x, s_nodes, layers.halved(edges(n))), Se)
-    floor = max(MIN_LAYERS, len(s_nodes))
-    n = next(m for m in layers.LADDER if m >= max(n_layers, floor))
-    err = error(n)
-    m = layers.tier(n, err, eps, floor)
-    if m < n:
-        return edges(m) if error(m) <= eps else edges(n)
-    while err > eps:
+    n = next(m for m in layers.LADDER if m >= max(MIN_LAYERS, len(s_nodes)))
+    while (err := layers.layering_error(fwd.forward(x, s_nodes, edges(n)),
+                                        fwd.forward(x, s_nodes, layers.halved(edges(n))), Se)) > eps:
         n = layers.tier(n, err, eps, n + 1)
-        err = error(n)
     return edges(n)
 
 
@@ -440,29 +431,29 @@ def remap_state(fwd, x, s_old, s_new):
 TWO_POINT = np.zeros(1)        # the grid of the adiabatic retrieval: the cloud top; the base is implicit
 
 
-def retrieve_tau_bot(fwd, y, Se, clim, s_nodes, eps, n_layers):
+def retrieve_tau_bot(fwd, y, Se, clim, s_nodes, eps):
     """A quick estimate of tau_bot, with r_e pinned to the climatological adiabat (standard deviation 0.1 um): a few
     damped iterations on the full observation, which with r_e fixed the conservative bands dominate. It sets where the
-    retrieval starts (`docs/RETRIEVAL.md`, section Estimation). ``eps`` and ``n_layers`` go to `choose_layering`.
+    retrieval starts (`docs/RETRIEVAL.md`, section Estimation). ``eps`` goes to `choose_layering`.
     Returns ``(tau_bot, sigma)``, physical."""
     x_a, Sa = _joint_prior(s_nodes, clim["r_top_mean"], clim["r_base_mean"], clim["tau_bot_mean"], 0.1, 0.1,
                            clim["tau_bot_std"], 0.5)
-    res = gauss_newton_oe(fwd, y, s_nodes, choose_layering(fwd, x_a, s_nodes, Se, eps, n_layers), x_a, Sa, Se,
+    res = gauss_newton_oe(fwd, y, s_nodes, choose_layering(fwd, x_a, s_nodes, Se, eps), x_a, Sa, Se,
                           eps=eps, n_iter=4, lm=1e-1, xtol=2e-2)
     tau_bot = float(fwd.split(res.x, len(s_nodes))[2])
     return tau_bot, tau_bot * float(np.sqrt(posterior_diagnostics(res.K, res.Sa, res.Se).S_hat[-1, -1]))
 
 
-def retrieve_two_point(fwd, y, Se, clim, *, eps, n_layers, corr_length=None, tau_pre=None, **gn_kw):
+def retrieve_two_point(fwd, y, Se, clim, *, eps, corr_length=None, tau_pre=None, **gn_kw):
     """The adiabatic (two-point) retrieval ``x = [ln r_top, ln r_base, ln tau_bot]`` with the climatological prior:
     the first pass, whose solution is where the nodes of the multi-point retrieval are selected and from which it
     starts (`docs/RETRIEVAL.md`, section Estimation). It starts at the pre-retrieved tau_bot (`retrieve_tau_bot`;
-    ``tau_pre = (tau_bot, sigma)`` if already done), on the layering `choose_layering` sets there from ``n_layers``.
+    ``tau_pre = (tau_bot, sigma)`` if already done), on the layering `choose_layering` sets there.
     ``gn_kw`` goes to `gauss_newton_oe`. Returns ``(result, tau_bot_pre, sigma_tau_bot_pre)``."""
-    tau0, sig0 = retrieve_tau_bot(fwd, y, Se, clim, TWO_POINT, eps, n_layers) if tau_pre is None else tau_pre
+    tau0, sig0 = retrieve_tau_bot(fwd, y, Se, clim, TWO_POINT, eps) if tau_pre is None else tau_pre
     x_a, Sa = make_climatology_prior(TWO_POINT, clim, corr_length)
     x0 = make_climatology_prior(TWO_POINT, dict(clim, tau_bot_mean=tau0), corr_length)[0]
-    s_edges = choose_layering(fwd, x0, TWO_POINT, Se, eps, n_layers)
+    s_edges = choose_layering(fwd, x0, TWO_POINT, Se, eps)
     return gauss_newton_oe(fwd, y, TWO_POINT, s_edges, x_a, Sa, Se, eps=eps, x0=x0, **gn_kw), tau0, sig0
 
 
@@ -518,15 +509,15 @@ def resolution_candidates(grid, tau_bot, h=0.5, s_max=0.98):
     return s[np.min(np.abs(np.log(s[:, None] / knots[None, :])), axis=1, initial=np.inf) > 0.01]
 
 
-def candidate_pool(fwd, x, s_nodes, s_cand, Se, eps, n_layers):
+def candidate_pool(fwd, x, s_nodes, s_cand, Se, eps):
     """The pool at the log state ``x`` on the grid ``s_nodes``: its knots, the candidates ``s_cand`` and the base, with
-    one forward-mode pass per column, on the layering `choose_layering` sets for the pool's knots from ``n_layers``.
+    one forward-mode pass per column, on the layering `choose_layering` sets for the pool's knots.
     Inserting a knot on an r_e^5-linear segment leaves the profile unchanged, so the Jacobian of the retrieval on any
     subset of the pool is a product with the pool's (`reduced_jacobian`)."""
     tau_bot = float(np.exp(x[-1]))
     s = np.unique(np.r_[s_nodes, s_cand, 1.0])
     re = fwd.profile(x, s_nodes, s * tau_bot)
-    s_edges = choose_layering(fwd, np.log(np.append(re, tau_bot)), s[:-1], Se, eps, n_layers)
+    s_edges = choose_layering(fwd, np.log(np.append(re, tau_bot)), s[:-1], Se, eps)
     K = fwd.pool_jacobian(re, s, tau_bot, s_edges) * np.append(re, tau_bot)[None, :]   # To d / d ln r_e, ln tau_bot
     fwd.release_compiled()
     return Pool(s=s, re=re, tau_bot=tau_bot, K=K)

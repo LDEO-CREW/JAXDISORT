@@ -21,7 +21,7 @@ TAU_BOT = 5.0
 R_TOP, R_BASE = 9.0, 6.5
 S_NODES = np.array([0.0, 0.5])
 SIGMA_EPS = 0.005             # independent observation error, reflectance
-EPS, N0 = 0.1, 8              # layering tolerance and start count of the retrievals
+EPS = 0.1                     # layering tolerance of the retrievals
 fine = lambda s_nodes, tau_bot: layers.depth_resolution_edges(np.append(s_nodes, 1.0), tau_bot, 64)   # observations
 
 
@@ -121,7 +121,7 @@ def test_posterior_diagnostics():
 
 def test_lm_recovers_truth(fwd, y_truth, clim):
     x_a, Sa = roe.make_climatology_prior(S_NODES, clim)
-    s_edges = roe.choose_layering(fwd, x_a, S_NODES, Se_of(fwd.m), EPS, N0)
+    s_edges = roe.choose_layering(fwd, x_a, S_NODES, Se_of(fwd.m), EPS)
     res = roe.gauss_newton_oe(fwd, y_truth, S_NODES, s_edges, x_a, Sa, Se_of(fwd.m), eps=EPS, n_iter=10, lm=1e-2,
                               xtol=1e-4)
     assert res.converged and res.chi2 < 0.1 * fwd.m and res.layering_error <= EPS
@@ -171,9 +171,9 @@ def test_layering_at_the_solution(fwd, y_truth, clim):
 def test_two_point_retrieval(fwd, y_truth, clim):
     """The truth is an adiabat: the two-point retrieval fits it, after a tau_bot pre-retrieval near the truth, and its
     solution carried onto a multi-point grid is the same profile."""
-    tau_pre, sigma = roe.retrieve_tau_bot(fwd, y_truth, Se_of(fwd.m), clim, S_NODES, EPS, N0)
+    tau_pre, sigma = roe.retrieve_tau_bot(fwd, y_truth, Se_of(fwd.m), clim, S_NODES, EPS)
     assert abs(tau_pre - TAU_BOT) < 1.0 and sigma > 0
-    res, tau0, _ = roe.retrieve_two_point(fwd, y_truth, Se_of(fwd.m), clim, eps=EPS, n_layers=N0, n_iter=10, lm=1e-2,
+    res, tau0, _ = roe.retrieve_two_point(fwd, y_truth, Se_of(fwd.m), clim, eps=EPS, n_iter=10, lm=1e-2,
                                           xtol=1e-4)
     assert res.x.shape == (3,) and res.chi2 < 0.1 * fwd.m
     r_top, _, tau_bot = (float(np.ravel(v)[0]) for v in fwd.split(res.x, 1))
@@ -187,7 +187,7 @@ def test_pool(fwd, clim):
     """The pool's reduced Jacobian equals the Jacobian of the retrieval on its nodes."""
     x2 = truth_state(roe.TWO_POINT)
     pool = roe.candidate_pool(fwd, x2, roe.TWO_POINT, roe.resolution_candidates(roe.TWO_POINT, TAU_BOT), Se_of(fwd.m),
-                              0.01, N0)                                 # Layered finely: the test is of the algebra
+                              0.01)                                     # Layered finely: the test is of the algebra
     assert pool.s[0] == 0.0 and pool.s[-1] == 1.0 and pool.K.shape == (fwd.m, pool.s.size + 1)
     sel = np.array([0, 2])
     K_direct = np.asarray(fwd.jacobian(roe.remap_state(fwd, x2, roe.TWO_POINT, pool.s[sel]), pool.s[sel],
@@ -217,10 +217,10 @@ def test_hybrid(fwd4, clim):
         s_c = np.array([0.0, tau_c / TAU_BOT])
         y = np.asarray(fwd4.forward(np.log([r_c * (1 - drop), r_c, R_BASE, TAU_BOT]), s_c, fine(s_c, TAU_BOT)))
         Se = np.diag((0.01 * y) ** 2)
-        res, _, _ = roe.retrieve_two_point(fwd4, y, Se, clim, eps=EPS, n_layers=N0, n_iter=12, lm=1e-2, xtol=2e-4,
+        res, _, _ = roe.retrieve_two_point(fwd4, y, Se, clim, eps=EPS, n_iter=12, lm=1e-2, xtol=2e-4,
                                            cost_rtol=1e-4)
         s_cand = roe.resolution_candidates(roe.TWO_POINT, float(np.exp(res.x[-1])))
-        pool = roe.candidate_pool(fwd4, res.x, roe.TWO_POINT, s_cand, Se, EPS, N0)
+        pool = roe.candidate_pool(fwd4, res.x, roe.TWO_POINT, s_cand, Se, EPS)
         test = roe.hybrid_test(pool, s_cand, y, res.Fx, Se, prior, 3, False)
         assert (test["gate"], test["rule2"], test["fire"]) == (gate, rule2, gate or rule2), (drop, test)
 

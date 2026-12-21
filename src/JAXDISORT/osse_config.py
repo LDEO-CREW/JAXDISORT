@@ -45,7 +45,6 @@ N_RADII = 4096                         # radii of its size-distribution quadratu
 
 # --- the layering of the forward model (`docs/RETRIEVAL.md`, section Forward) ------------------------------------------
 LAYER_EPS = 0.1             # layering error allowed in a retrieval, in posterior standard deviations
-START_LAYERS = 16           # the layer count choose_layering starts from
 LAYER_CORRECTION = (16, 2)  # RetrievalForward's layering correction: 16 streams, layers halved twice
 N_GAUSS = 2                 # points per layer at which its optics are averaged
 TRUTH_TOL = 0.01            # layering error of the truth radiances, in noise units

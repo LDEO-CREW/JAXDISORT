@@ -344,16 +344,17 @@ noise-free and noisy), 375 synthetic states, 84 adiabats, the candidate-pool sta
   refit's root mean square, so it is kept.
 - **Gauss points.** Averaging each layer's ω and ωχ_ℓ over 2 Gauss points cut the layers needed 1.3–2 times at no
   measurable cost (+0.1 % of a forward at 50 layers); 3 points gained nothing.
-- **Per-run tiers** (adopted; `retrieval_oe.choose_layering`, `gauss_newton_oe`, `layers.tier`). Layer counts come
-  from the ladder 8, 12, 16, 24, 32, 48, … (`layers.LADDER`, steps of ×1.5 and ×4/3: two interleaved doublings, so that
-  every count's halving is on it). Each LM run starts from `START_LAYERS` = 16: the estimate there predicts, for a
-  second-order error, the coarsest count that meets ε; a coarser count is tried once and kept if it meets ε, a finer
-  one taken while the estimate exceeds ε. The run holds that layering, since the LM needs a smooth forward; while the
-  error at its solution exceeds ε, the run goes on at the count the estimate predicts. The estimate bounds the bias
-  only for a good fit: at 10 stored solutions the shift from 32 to 64 layers was 0.82–1.15 of the estimate for
-  χ² ≤ 2.4, but 1.2–4.0 for χ² 21–64, as the Jacobian's layering error times the residual adds to it. So each stage's
-  answer also gets the full first-order check (`layering_shift`), and the tight stop goes on at the count it predicts
-  while it exceeds ε. A batched LM would group pixels by node and layer count.
+- **Per-run tiers** (adopted; `retrieval_oe.choose_layering`, `gauss_newton_oe`, `layers.tier`). Layer counts come from
+  the ladder 8, 12, 16, 24, 32, 48, … (`layers.LADDER`, steps of ×1.5 and ×4/3: two interleaved doublings, so that every
+  count's halving is on it). Each LM run starts from the coarsest count (8, or the knot intervals if more), and while
+  the estimate exceeds ε it takes the count the estimate predicts for a second-order error (user's pick, 2026-12-21,
+  over starting from 16 and trying a predicted coarser count once: on the 12 test profiles the same layer counts and
+  answers, in 9 % less time warm and 5 % less cold). The run holds that layering, since the LM needs a smooth forward;
+  while the error at its solution exceeds ε, the run goes on at the count the estimate predicts. The estimate bounds the
+  bias only for a good fit: at 10 stored solutions the shift from 32 to 64 layers was 0.82–1.15 of the estimate for
+  χ² ≤ 2.4, but 1.2–4.0 for χ² 21–64, as the Jacobian's layering error times the residual adds to it. So each stage's answer
+  also gets the full first-order check (`layering_shift`), and the tight stop goes on at the count it predicts while it
+  exceeds ε. A batched LM would group pixels by node and layer count.
 - **SHDOMPP-style splitting** (not adopted). After Evans' `shdompp.f90`: from the knots, every layer whose halving
   moves the reflectances by more than a threshold is split, round after round. It costs 27–315 forwards per case,
   about one LM run, and ends with no fewer layers than per-run tiers, at arbitrary counts (more compiled shapes).
@@ -434,8 +435,8 @@ at once, with the persistent compilation cache; then three checks: every profile
 answers meet the layering tolerance in full; each final answer moves by at most ε + 2ε/3 posterior σ when re-solved,
 from itself, on every layer halved twice (ε for the layering, ε/3 for each of the two tight stops); the analysis and
 the standard figures run. With the corrected forward, ×1.5 tiers and the resolved truths (2026-12-21, cold compilation
-cache): 3 passed in 34 minutes; per profile a median 7.6 minutes (4.4–17.6; the uncorrected forward on ×2 tiers 9.5,
+cache): 3 passed in 34 minutes; per profile a median 7.1 minutes (4.8–16.7; the uncorrected forward on ×2 tiers 9.5,
 2026-12-16); 8 or 12 layers per stage (uncorrected 16 or 32); layering checks at the answers at most 0.088 (estimate)
 and 0.081 (full); the same nodes, χ² and W1 as the uncorrected forward, whose answers are a median 0.03 posterior σ away
-(at most 0.09; `stage2_runs/retrieval_test_rebuild`). Warm, as in operations: 24 minutes; per profile a median 4.6
-minutes (3.0–9.1), in all 0.61 of the uncorrected forward's time (warm, 2026-12-16).
+(at most 0.09; `stage2_runs/retrieval_test_rebuild`). Warm, as in operations: 23 minutes; per profile a median 4.1
+minutes (2.6–8.5), in all 0.55 of the uncorrected forward's time (warm, 2026-12-16).

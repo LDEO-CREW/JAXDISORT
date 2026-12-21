@@ -108,11 +108,10 @@ reflectance (`noise_model.band_calibrated`).
     layers or fewer, for about half the work per call (`LAYERING_AND_STREAMS.md`, section 6). The error estimate and
     the checks apply to G unchanged.
   - Layer counts come from the ladder 8, 12, 16, 24, 32, 48, …, two interleaved doublings, so that every count's
-    halving is on it and few shapes compile. Each LM run starts from 16: the error estimate there predicts, for a
-    second-order error, the coarsest count that meets ε; a coarser count is tried once and kept if it meets ε, a finer
-    one taken while the estimate exceeds ε. The run holds that layering, since the LM needs a smooth forward; while
-    the error at its solution exceeds ε, the run goes on at the count the estimate predicts. A batched LM would group
-    pixels by node and layer count.
+    halving is on it and few shapes compile. Each LM run starts from the coarsest count (8, or the knot intervals if
+    more), and while the error estimate exceeds ε it takes the count the estimate predicts for a second-order error.
+    The run holds that layering, since the LM needs a smooth forward; while the error at its solution exceeds ε, the
+    run goes on at the count the estimate predicts. A batched LM would group pixels by node and layer count.
 - float64 throughout.
 
 ## State
