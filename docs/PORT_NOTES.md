@@ -275,7 +275,7 @@ data live outside the repository, in the workspace's `stage2_runs/`.
 
 **Forward** (2026-12-21). `retrieval_oe.RetrievalForward` evaluates `jaxdisort` (`f_arr`, `NT_cor=True`,
 `BDRF=[albedo]`, `interpolate_mu=True`) at τ = 0 along the views. From 2026-12-14 the branch had run a copy of the
-solver pruned to these outputs, with geometry tables precomputed in NumPy (`toa.py`; kept on branch `retrieval-toa`),
+solver pruned to these outputs, with geometry tables precomputed in NumPy (`toa.py`, since deleted),
 equal to `jaxdisort` to 2e-13 (`stage2_runs/proto/toa_vs_main`):
 
 | | pruned | `jaxdisort` |
