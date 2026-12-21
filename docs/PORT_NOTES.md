@@ -433,4 +433,9 @@ end to end on 12 test profiles (the thinnest, the thickest and the most jagged),
 at once, with the persistent compilation cache; then three checks: every profile is retrieved and both stages'
 answers meet the layering tolerance in full; each final answer moves by at most ε + 2ε/3 posterior σ when re-solved,
 from itself, on every layer halved twice (ε for the layering, ε/3 for each of the two tight stops); the analysis and
-the standard figures run.
+the standard figures run. With the corrected forward, ×1.5 tiers and the resolved truths (2026-12-21, cold compilation
+cache): 3 passed in 34 minutes; per profile a median 7.6 minutes (4.4–17.6; the uncorrected forward on ×2 tiers 9.5,
+2026-12-16); 8 or 12 layers per stage (uncorrected 16 or 32); layering checks at the answers at most 0.088 (estimate)
+and 0.081 (full); the same nodes, χ² and W1 as the uncorrected forward, whose answers are a median 0.03 posterior σ away
+(at most 0.09; `stage2_runs/retrieval_test_rebuild`). Warm, as in operations: 24 minutes; per profile a median 4.6
+minutes (3.0–9.1), in all 0.61 of the uncorrected forward's time (warm, 2026-12-16).
