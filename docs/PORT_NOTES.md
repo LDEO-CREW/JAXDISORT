@@ -9,7 +9,7 @@ against it. This file records the decisions behind the port, the measurements th
 |---|---|---|
 | Stage 1, Part 1 (`main`) | Feature-for-feature float64 port; traceable by `jit`/`vmap`/`grad`; GPU | Complete (2026-12-12, commit 75754f9; see Verification) |
 | Stage 1, Part 2 (branch `f32`) | float32 version, thresholds and tolerances re-tuned against Stamnes' FORTRAN DISORT (single precision, via pyDISORT), and the float64 study | Explored 2026-12-13, then deferred by the user (see *Part 2 exploration*) |
-| Stage 2 (branch `retrieval`) | Retrieval-specific version: top-of-atmosphere radiances only, the retrieval machinery | Complete (2026-12-16); see the branch's `docs/PORT_NOTES.md`, *Stage 2*, and `docs/RETRIEVAL.md` |
+| Stage 2 (branch `retrieval`) | The retrieval machinery, on `jaxdisort` (rebuilt on `main` 2026-12-21) | Complete (2026-12-16; rebuilt 2026-12-21); see the branch's `docs/PORT_NOTES.md`, *Stage 2*, and `docs/RETRIEVAL.md` |
 
 ## Decisions (2026-12-12)
 
