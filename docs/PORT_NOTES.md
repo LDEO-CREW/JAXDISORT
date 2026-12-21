@@ -290,7 +290,9 @@ equal to `jaxdisort` to 2e-13 (`stage2_runs/proto/toa_vs_main`):
 The eigen step and block Thomas, which both share, take 76–82 % of a call on one core. A 2–6 % gain per call does not
 pay for a second solver: the persistent compilation cache absorbs the compile times, operations need isotropic sources
 (thermal emission at 3.7 µm) and BRDFs, which `jaxdisort` has, and one solver lets fixes reach the branch by merge.
-The rebuilt forward equals the pruned one to REBUILD_CHECK (`stage2_runs/rebuild_check`).
+The rebuilt forward equals the pruned one at the retrieval configuration (three states, with and without the
+correction; `stage2_runs/rebuild_check`): reflectances to 3e-12, Jacobians to 7e-9 of their largest entry, in the r_e
+columns of the nearly conservative 1.038 µm band, where the derivative's rounding error is of that size.
 
 **Retrieval machinery** (2026-12-14). Ported and rewritten to the branch's conventions:
 - Modules: `optics_table` (the Mie table), `noise_model`, `vocals_io`, `osse_config` (the observing system and the
@@ -309,7 +311,7 @@ The rebuilt forward equals the pruned one to REBUILD_CHECK (`stage2_runs/rebuild
   r_e(τ) figure); `export_truth_bundle.py`, which writes the profiles read from the VOCALS-REx flight netCDFs as one
   npz bundle that `vocals_io.load_all_profiles` reads in their place (`VOCALS_DATA`), so that machines without the
   netCDFs can run the workers.
-- Tests: the fast suite (`pytest`) adds `layers_test.py` (TESTS_LAYERS) and `retrieval_oe_test.py` (TESTS_OE) to
+- Tests: the fast suite (`pytest`) adds `layers_test.py` (7 tests) and `retrieval_oe_test.py` (16) to
   `main`'s; the retrieval test is opt-in (*Retrieval test*). The hybrid test is checked on
   forward-modeled kinked C-shapes: the adiabat with r_e lowered by a fraction at the top, r_e⁵-linear down to a kink
   at τ = 1. In a 4-band, 12-view system with 1 % noise, the adiabat fires neither criterion, the insertion criterion
@@ -431,4 +433,4 @@ end to end on 12 test profiles (the thinnest, the thickest and the most jagged),
 at once, with the persistent compilation cache; then three checks: every profile is retrieved and both stages'
 answers meet the layering tolerance in full; each final answer moves by at most ε + 2ε/3 posterior σ when re-solved,
 from itself, on every layer halved twice (ε for the layering, ε/3 for each of the two tight stops); the analysis and
-the standard figures run. RETRIEVAL_TEST_RESULT
+the standard figures run.
