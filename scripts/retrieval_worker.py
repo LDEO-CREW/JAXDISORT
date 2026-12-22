@@ -18,7 +18,12 @@ Env:
   NOISE_SEED                adds one realization of it to the radiances; unset: noise-free
   RETRIEVAL_OPTICS_CACHE    the retrieval's optics table, where it differs from the truth's (another v_e)
   VE_ERROR_TABLE, VE_ERROR_SIGMA  the v_e error term: an optics table at another v_e, and the v_e uncertainty
-  CORR_LENGTH               prior correlation length in normalized depth (default 0.5)
+  PRIOR                     the prior: "s:<l>" or "u:<l>", the climatology with correlation length <l> in normalized
+                            depth or in resolution widths (0: none); "flat", uninformative but for r_base (default
+                            "u:1"; section Prior)
+  VC_DEPTH                  the transport depth of the veiled core's interface (default 1; "none": no core knots); its
+                            knots (the interface and one per resolution width below it) replace the candidates there
+                            and within a step above it (section Node selection)
   CURVATURE_LAMBDA          the curvature penalty of the multi-point retrieval (default 0: off)
   JAX_COMPILATION_CACHE_DIR JAX's persistent compilation cache, shared by the workers (default: jax_cache beside the
                             outputs; empty: off)
@@ -45,7 +50,8 @@ VE_ERROR_SIGMA = float(os.environ["VE_ERROR_SIGMA"]) if os.environ.get("VE_ERROR
 if bool(VE_ERROR_TABLE) != (VE_ERROR_SIGMA is not None):
     raise SystemExit("VE_ERROR_TABLE and VE_ERROR_SIGMA go together")
 NOISE_SEED = int(os.environ["NOISE_SEED"]) if os.environ.get("NOISE_SEED") else None
-CORR_LENGTH = float(os.environ["CORR_LENGTH"]) if os.environ.get("CORR_LENGTH") else None
+PRIOR = os.environ.get("PRIOR") or "u:1"
+VC_DEPTH = None if os.environ.get("VC_DEPTH") == "none" else float(os.environ.get("VC_DEPTH") or 1.0)
 CURVATURE_LAMBDA = float(os.environ.get("CURVATURE_LAMBDA") or 0.0)
 NOISE = oc.noise()
 GN_KW = dict(n_iter=12, lm=1e-2, xtol=2e-3, cost_rtol=0.01, verbose=True)    # The campaign stop
@@ -58,9 +64,20 @@ TAU_BOT_OK = (0.3, 100.0)                      # Profiles outside are segmentati
 def config_key(index):
     """Everything a stored stage depends on: a stage stored under another key is recomputed."""
     optics = Path(RETRIEVAL_OPTICS_CACHE).name if RETRIEVAL_OPTICS_CACHE else "self"
-    return (f"v3|sig{oc.signature()[1]}|idx{index}|opt{optics}|noise{oc.NOISE_SPEC}|seed{NOISE_SEED}|l{CORR_LENGTH}"
-            f"|curv{CURVATURE_LAMBDA}|eps{oc.LAYER_EPS}|gauss{oc.N_GAUSS}|corr{oc.LAYER_CORRECTION}"
+    return (f"v4|sig{oc.signature()[1]}|idx{index}|opt{optics}|noise{oc.NOISE_SPEC}|seed{NOISE_SEED}|prior{PRIOR}"
+            f"|vc{VC_DEPTH}|curv{CURVATURE_LAMBDA}|eps{oc.LAYER_EPS}|gauss{oc.N_GAUSS}|corr{oc.LAYER_CORRECTION}"
             + (f"|ve{VE_ERROR_SIGMA}:{Path(VE_ERROR_TABLE).name}" if VE_ERROR_TABLE else ""))
+
+
+def priors(clim, tau_bot):
+    """The builders ``grid -> (x_a, Sa)`` of the retrieval's prior and of greedy's, at the cloud's optical thickness
+    ``tau_bot`` (for correlations in resolution widths): the same, but for the flat prior, where greedy measures what
+    the data determine against the uncorrelated climatology (section Node selection)."""
+    if PRIOR == "flat":
+        return (lambda g: roe.flat_prior(g, clim)), (lambda g: roe.make_climatology_prior(g, clim, 0.0))
+    coord, ell = PRIOR.split(":")
+    build = lambda g: roe.make_climatology_prior(g, clim, float(ell), tau_bot if coord == "u" else None)
+    return build, build
 
 
 def retrieve(fwd, y, Se, grid, x_a, Sa, x0, out_prefix, tag, curvature_lambda):
@@ -155,14 +172,13 @@ def main(index, out_prefix):
     truth = profiles[index]
     cfg = config_key(index)
     rec = dict(index=index, flight=truth.flight, cfg=cfg, noise=oc.NOISE_SPEC, noise_seed=NOISE_SEED,
-               corr_length=CORR_LENGTH, curvature_lambda=CURVATURE_LAMBDA)
+               prior=PRIOR, vc_depth=VC_DEPTH, curvature_lambda=CURVATURE_LAMBDA)
     t0 = time.time()
     log = lambda msg: print(f"[{index}] {msg} [{time.time() - t0:.0f}s]", flush=True)
     try:
         if not (TAU_BOT_OK[0] <= truth.tau_bot <= TAU_BOT_OK[1]) or truth.tau.size < 5:
             raise ValueError(f"degenerate profile (tau_bot {truth.tau_bot:.2f}, {truth.tau.size} samples)")
         clim = vio.vocals_climatology(profiles, exclude_flight=truth.flight)
-        prior = lambda g: roe.make_climatology_prior(g, clim, CORR_LENGTH)
         z2, mon2 = _persisted(out_prefix, "2pt", cfg)
         zA, monA = _persisted(out_prefix, "A", cfg)
         if zA is None:
@@ -200,8 +216,8 @@ def main(index, out_prefix):
             if z2 is None:
                 if tau_pre is None:
                     tau_pre = roe.retrieve_tau_bot(fwd, y, Se, clim, roe.TWO_POINT, oc.LAYER_EPS)
-                x_a, Sa = prior(roe.TWO_POINT)
-                x0 = roe.make_climatology_prior(roe.TWO_POINT, dict(clim, tau_bot_mean=tau_pre[0]), CORR_LENGTH)[0]
+                x_a, Sa = priors(clim, tau_pre[0])[0](roe.TWO_POINT)
+                x0 = roe.make_climatology_prior(roe.TWO_POINT, dict(clim, tau_bot_mean=tau_pre[0]))[0]
                 stop, res, shift = retrieve(fwd, y, Se, roe.TWO_POINT, x_a, Sa, x0, out_prefix, "2pt", 0.0)
                 z2, mon2 = sidecar_of(fwd, res, stop, shift, truth, index, "2pt", 0.0)
                 z2.update(extra, cfg=cfg, tau_bot_pre=tau_pre[0], sigma_tau_pre=tau_pre[1])
@@ -213,10 +229,21 @@ def main(index, out_prefix):
             # 2. The hybrid: the test, then greedy's nodes, on the pool at the two-point solution (section Node
             # selection)
             x2 = np.asarray(z2["x_hat_log"], float)
-            s_cand = roe.resolution_candidates(roe.TWO_POINT, float(np.exp(x2[-1])))
+            tau2 = float(np.exp(x2[-1]))
+            prior, select = priors(clim, tau2)
+            s_cand, s_vc = roe.resolution_candidates(roe.TWO_POINT, tau2), np.zeros(0)
+            if VC_DEPTH is not None:
+                # The veiled core's knots replace the candidates below its interface and the last above it (within a
+                # step of the interface); greedy picks the knots above it, and the veiled core's are added after its
+                # selection
+                s_vc = roe.veiled_core_knots(roe.interface_depth(oc.bands_of(table), float(np.exp(x2[0])), VC_DEPTH),
+                                             tau2)
+                if s_vc.size:
+                    s_cand = np.r_[s_cand[s_cand < s_vc[0]][:-1], s_vc]
             pool = roe.candidate_pool(fwd, x2, roe.TWO_POINT, s_cand, Se, oc.LAYER_EPS)
             test = roe.hybrid_test(pool, s_cand, y, z2["Fx"], Se, prior, x2.size, NOISE_SEED is not None)
-            sel, info = roe.greedy_nodes(pool, Se, prior)
+            sel, info = roe.greedy_nodes(pool, Se, select)
+            sel = np.union1d(sel, [int(np.argmin(np.abs(pool.s - v))) for v in s_vc]).astype(int)
             grid = pool.s[sel]
             log(f"hybrid test: chi2 {test['chi2']:.2f} (gate {test['chi2_threshold']:.2f}), best insertion dchi2 "
                 f"{test['dchi2_max']:.2f} at tau {test['s_star'] * pool.tau_bot:.2f}: "
@@ -227,7 +254,8 @@ def main(index, out_prefix):
                           hybrid_rule2=test["rule2"], hybrid_dchi2=test["dchi2"], hybrid_s_cand=s_cand,
                           hybrid_s_star=test["s_star"], hybrid_dchi2_max=test["dchi2_max"], pool_s=pool.s,
                           pool_re=pool.re, pool_K=pool.K, pool_tau_bot=pool.tau_bot, s_grid_selected=grid,
-                          select_order=info["order"], select_gains=info["gains"], select_dofs_path=info["dofs_path"])
+                          select_order=info["order"], select_gains=info["gains"], select_dofs_path=info["dofs_path"],
+                          s_veiled_core=s_vc)
 
             # 3. The multi-point retrieval, if the test fired and greedy found a node
             if test["fire"] and grid.size > 1:

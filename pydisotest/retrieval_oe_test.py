@@ -106,6 +106,36 @@ def test_priors(clim):
     # Relative standard deviations: those of the physical prior divided by its mean
     np.testing.assert_allclose(np.sqrt(Sa[0, 0]), clim["r_top_std"] / clim["r_top_mean"])
     np.testing.assert_allclose(np.sqrt(Sa[-1, -1]), clim["tau_bot_std"] / clim["tau_bot_mean"])
+    # No correlation; correlation in resolution widths at the cloud's optical thickness
+    np.testing.assert_allclose(roe.make_climatology_prior(S_NODES, clim, 0.0)[1], np.diag(np.diag(Sa)), atol=1e-15)
+    Su = roe.make_climatology_prior(S_NODES, clim, 1.0, TAU_BOT)[1]
+    u = np.log(layers.RES_A + layers.RES_B * s * TAU_BOT) / layers.RES_B
+    d = np.sqrt(np.diag(Su))
+    np.testing.assert_allclose((Su / np.outer(d, d))[:-1, :-1], np.exp(-np.abs(u[:, None] - u[None, :])), rtol=1e-6)
+    # The flat prior: uninformative but for r_base, about the same mean
+    x_f, Sf = roe.flat_prior(S_NODES, clim)
+    np.testing.assert_allclose(x_f, x_a)
+    np.testing.assert_allclose(Sf, np.diag(np.r_[np.full(S_NODES.size, roe.FLAT_SIGMA ** 2), Sa[-2, -2],
+                                                 roe.FLAT_SIGMA ** 2]))
+
+
+def test_veiled_core_knots():
+    """The interface, then one resolution width apart, down to one width above the base; none within a width of it."""
+    u = lambda t: np.log(layers.RES_A + layers.RES_B * np.asarray(t, float)) / layers.RES_B
+    s = roe.veiled_core_knots(7.3, 40.0)
+    du = np.diff(u(np.r_[s, 1.0] * 40.0))
+    np.testing.assert_allclose(s[0] * 40.0, 7.3)
+    np.testing.assert_allclose(du[:-1], 1.0)
+    assert s.size == 2 and 1.0 <= du[-1] < 2.0
+    assert roe.veiled_core_knots(7.3, 10.0).size == 0
+
+
+def test_interface_depth(table):
+    """Transport depth (1 - g) tau, g the first band's asymmetry factor at the cloud-top r_e."""
+    re = np.linspace(table["re_min"], table["re_max"], table["n_re"])
+    g = np.interp(R_TOP, re, np.asarray(table["leg"])[0, :, 1])
+    assert 0.7 < g < 0.9
+    np.testing.assert_allclose(roe.interface_depth(table, R_TOP, 0.69) * (1.0 - g), 0.69, rtol=1e-12)
 
 
 def test_posterior_diagnostics():

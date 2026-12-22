@@ -253,14 +253,22 @@ the solver reach it by merging `main`. Stage 2 builds and tests the pipeline; it
 `docs/RETRIEVAL.md`, the analysis of layering and stream errors in `docs/LAYERING_AND_STREAMS.md`. Study scripts and
 data live outside the repository, in the workspace's `stage2_runs/`.
 
-**Decisions** (user, 2026-12-14 to 2026-12-21; the evidence is in the sections named):
+**Decisions** (user, 2026-12-14 to 2026-12-22; the evidence is in the sections named):
 - The retrieval runs on `main`'s `jaxdisort`, not on a pruned copy of it (*Forward*).
 - Adaptive layering is purely an optimization of the interpolating layers between the fixed knots and must earn its
   keep against fixed layering in a comprehensive study. Adopted: per-run tiers, in steps of ×1.5, and the corrected
   forward with 16 streams and k = 2. Not adopted: SHDOMPP-style splitting, Richardson pairs, the correction's stream
   count chosen per case (*Layering*).
 - ε = 0.1 posterior σ (*Layering*).
-- Node selection is the hybrid rule: the residual test decides whether to add nodes, greedy decides where.
+- Node selection is the hybrid rule: the residual test decides whether to add nodes, greedy decides where. Its
+  answers with noise do not differ significantly from greedy's alone; it zigzags less (`RETRIEVAL.md`, Node
+  selection). The test stays as it is, liberal by design.
+- The candidate pool is settled: candidates every half resolution width from the top, down to a step above the veiled
+  core's interface at transport depth 1; below it fixed knots, the interface and one per width, added after greedy,
+  which starts from the top (`RETRIEVAL.md`, Node selection).
+- The prior stays the climatology (uninformative would only mean a larger uncertainty), with correlation length one
+  resolution width, the conservative choice, as the default. No correlation and natural variability (ℓ = 4 in s) are
+  variants for the campaign runs, a later session, against which the conservative ℓ is tuned (`RETRIEVAL.md`, Prior).
 - The curvature penalty is ported in its adiabat-neutral form only, disabled (λ = 0).
 - No re-meshing (*Re-meshing*).
 - The LM runs per profile on the host; an LM batched over pixels is a TODO.
@@ -300,8 +308,8 @@ columns of the nearly conservative 1.038 µm band, where the derivative's roundi
   on `jaxdisort`; priors; the LM; the hybrid test and greedy selection; the posterior; W1 and the best-fit
   adiabat), `runtime_setup` (core pinning, slot registry under `~/.jaxdisort_core_slots`).
 - `scripts/retrieval_worker.py`, one profile end to end: the v_e error term (optional), the τ_bot pre-retrieval, the
-  two-point retrieval, the hybrid test and greedy selection at the two-point solution, and the multi-point retrieval
-  if the test fires. Each retrieval runs to the campaign stop, the LM's ordinary rules (no step lowers J, J falls by
+  two-point retrieval, the hybrid test and greedy selection at the two-point solution with the veiled core's knots,
+  and the multi-point retrieval if the test fires. Each retrieval runs to the campaign stop, the LM's ordinary rules (no step lowers J, J falls by
   less than 1 %, the step is below 2e-3 relative, or 12 iterations), then on to the tight stop, the Newton decrement
   √(gᵀH⁻¹g) ≤ ε/3 (or 20 more iterations), so that its answer does not depend on where the optimizer stopped; the
   candidate pool is built at the tight solution. Every stage is stored atomically, keyed on its configuration, and
@@ -311,7 +319,7 @@ columns of the nearly conservative 1.038 µm band, where the derivative's roundi
   r_e(τ) figure); `export_truth_bundle.py`, which writes the profiles read from the VOCALS-REx flight netCDFs as one
   npz bundle that `vocals_io.load_all_profiles` reads in their place (`VOCALS_DATA`), so that machines without the
   netCDFs can run the workers.
-- Tests: the fast suite (`pytest`) adds `layers_test.py` (7 tests) and `retrieval_oe_test.py` (16) to
+- Tests: the fast suite (`pytest`) adds `layers_test.py` (7 tests) and `retrieval_oe_test.py` (18) to
   `main`'s; the retrieval test is opt-in (*Retrieval test*). The hybrid test is checked on
   forward-modeled kinked C-shapes: the adiabat with r_e lowered by a fraction at the top, r_e⁵-linear down to a kink
   at τ = 1. In a 4-band, 12-view system with 1 % noise, the adiabat fires neither criterion, the insertion criterion

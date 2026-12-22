@@ -129,12 +129,27 @@ reflectance (`noise_model.band_calibrated`).
   and τ_bot, excluding the profile's own flight. Only profiles with τ_bot in [0.3, 60] are used; outside are
   segmentation artifacts, with τ_bot up to about 1600.
 - The r_e block (nodes and base): the adiabatic mean from r_top to r_base, standard deviations linear in s from the top's
-  to the base's, exponential correlation with length ℓ = 0.5 in s. τ_bot is independent and broad. The prior is mapped
-  to the log state to first order.
+  to the base's, exponential correlation e^(−Δ/ℓ) over the separation Δ of two nodes in s or in resolution widths u
+  (Node selection). τ_bot is independent and broad. The prior is mapped to the log state to first order.
 - Tight where the measurement is blind. The radiances pin the top (averaging-kernel diagonal about 1) and τ_bot, and
   the base is about 80 % prior-determined.
-- ℓ = 0.5 gives a top–base correlation of 0.14, against 0.84 in the in-situ profiles. The coupling is weak on purpose,
-  so that the collapse of information with depth shows instead of being filled in by the prior.
+- **ℓ sets how much structure the prior supplies**, from none to natural variability:
+  - **one resolution width** (the default, the conservative choice): the prior ties what the measurement cannot
+    separate and leaves resolved structure nearly free (correlation 0.37 at one width, 0.14 at two), alike at every
+    τ_bot;
+  - none (ℓ = 0): the standard deviations alone;
+  - natural variability: the in-situ deviations from the climatological adiabat are about stationary in s, with ℓ
+    2.6–4.3 in s by class and a top–base correlation of about 0.8. ℓ = 4 in s.
+  - In s, ℓ ties the top optical depths of a thick cloud to the top node (at τ_bot 40, τ 0–2 lie within 0.05), which
+    blocks insertions there. In widths, the shallowest node greedy picks does not depend on τ_bot.
+  - Against ℓ = 0.5 in s on the earlier pool (Node selection), noise-free: real profiles tie (Ŵ₁ p = 0.58; LWP error
+    0.53 against 0.64 %), C-shapes improve (Ŵ₁ 0.24 against 0.33, p = 0.13).
+- **Uninformative** (`flat_prior`): σ 10 in the log state on the nodes and τ_bot, the climatology on r_base alone.
+  - The radiances determine the knots above the veiled core and its interface (data-only σ 0.25–0.9 µm, against the
+    climatology's 1.3–3.1), but not r_base where τ_bot ≥ 10 (6–35 µm).
+  - The LWP's σ is then the climatological prior's within 15 % on 10 of the 12 test profiles; on the other two the
+    prior's correlation narrows it 1.5–2×.
+  - Greedy scores against the uncorrelated climatology: under a flat prior every node is data-determined.
 
 ## Estimation
 
@@ -162,37 +177,92 @@ reflectance (`noise_model.band_calibrated`).
 
 ## Node selection
 
-The hybrid: a residual test at the two-point solution decides whether nodes are added, greedy decides where.
+The hybrid: a residual test at the two-point solution decides whether nodes are added; greedy decides where, above the
+veiled core; the core gets fixed knots. With noise its answers do not differ significantly from those of greedy alone,
+which always retrieves on greedy's nodes (Evidence for the hybrid): the test buys parsimony, the adiabat standing where
+the measurement does not reject it, and fewer zigzags.
 
-- **The pool.** At the two-point solution: its knots, the candidates and the base, with one forward-mode Jacobian (one
-  tangent per node). Inserting a knot on an r_e⁵-linear segment leaves the profile unchanged, so the Jacobian of the
-  retrieval on any subset of the pool is the pool's times a matrix (`reduced_jacobian`): grids are compared without
-  further solves.
-- **The candidates** (their construction is open):
-  - two per width of depth resolution w(τ) = 0.35 + 0.55τ, the half-mass width (the depth range of the middle half of
-    the row's absolute mass) of the averaging-kernel rows in thick clouds (τ_bot ≥ 7), from one width below the top
-    down to 0.98 τ_bot. The fit is robust: refitted with 32 views and 64 streams it is 0.36 + 0.58τ on 11 profiles,
-    and 0.31–0.37 + (0.53–0.60)τ with the prior's correlation length 0.5 or 0.05 and τ_bot fixed or retrieved;
-  - τ 0.05, 0.1 and 0.2, for sharp features at the top (entrainment).
+- **Depth resolution.** Structure is resolved on the scale w(τ) = 0.35 + 0.55τ, the half-mass width (the depth range of
+  the middle half of the row's absolute mass) of the averaging-kernel rows in thick clouds (τ_bot ≥ 7). Refitted with
+  32 views and 64 streams it is 0.36 + 0.58τ on 11 profiles, and 0.31–0.37 + (0.53–0.60)τ with the prior's correlation
+  length 0.5 or 0.05 in s and τ_bot fixed or retrieved. Both terms follow from the transport:
+  - 0.35 is the single-scattering layer: a view's kernel falls as e^(−τ(1/μ0 + 1/μ)), whose middle half spans
+    ln 3 / (1/μ0 + 1/μ) = 0.22–0.51 over the views (median 0.41);
+  - 0.55τ: multiple scattering spreads light vertically in proportion to how far it has drifted (a spread σ ≈ 2.5 at a
+    drift of 5, an interquartile range of 0.67τ; Davis et al. 2021, section 2d; the kernels give w/τ = 0.69 at τ ≈ 4),
+    and exponential kernels, single-scattering and diffusive alike, are scale-invariant, so that at depth the resolution
+    is uniform in ln τ (Bertero et al. 1982).
+  u(τ) = ln(0.35 + 0.55τ) / 0.55 counts resolution widths from the top.
+- **The veiled core.** Below τ_I = 1/(1 − g) light has lost its direction. Its memory of it decays as gᴺ over N
+  scatterings, and the mean drift (1 − g^(N+1)) / (1 − g) reaches 1 − g/e ≈ 0.69 transport depths (1 − g)τ after the
+  e-folding −1/ln g scatterings and 1 in the limit (Davis et al. 2021, section 2c; Forster et al. 2021 place the core
+  at an optical distance of about 5). With g of the 0.55 µm band at the cloud-top r_e, τ_I is 6.4–7.8 over the VOCALS
+  cloud tops; absorbing bands lose their view sooner.
+  - In the core every view responds alike; only the absorbing bands, through their diffusion lengths (8–74 optical
+    depths at 1.038–1.64 µm; Davis et al. 2021, eq. 17), weigh r_e there, as averages.
+  - The core hides where structure is, not that it is. The amplitude needed to place a bump within ±1 τ grows e-fold
+    every 0.8–1.7 τ (0.010, 0.045, 0.074, 0.42 and 3.5 ln r_e·τ at τ 0, 1.2, 1.9, 4.1 and 7.7, one thick profile): the
+    reach grows with the logarithm of the signal.
+- **The pool.** At the two-point solution: its knots, the candidates, the core's knots and the base, with one
+  forward-mode Jacobian (one tangent per node). Inserting a knot on an r_e⁵-linear segment leaves the profile unchanged,
+  so the Jacobian of the retrieval on any subset of the pool is the pool's times a matrix (`reduced_jacobian`): grids
+  are compared without further solves.
+- **The candidates**: the lattice u(0) + k/2, k ≥ 1 (two per width), down to a step above τ_I, so that no two
+  knots lie within half a width. **The core's knots**: τ_I and, below it, one per width down to one width above the
+  base; none where τ_I lies within a width of the base (τ_bot ≲ 15).
 - **Whether.** The test fires if either holds:
   - χ² exceeds the 95th percentile of χ² with m − 3 degrees of freedom. For noise-free measurements the threshold is
     that percentile less m − 3, the excess at which noise would fail the test half the time;
   - the best single insertion is predicted to lower χ² by at least 2 (Akaike). The prediction is one linearized MAP
     step with the refit's own prior; prior-free predictions over-promised the realized drop 2–15×.
+  - It is liberal by design. Under noise alone a single insertion's predicted drop follows χ² with one degree of
+    freedom, which exceeds 2 with probability 0.16; the best of the candidates did in a median 16–23 % of draws (3–30 %
+    by profile). A miss costs more than a false alarm: on the noisy C-shapes the two-point answers' LWP σ covers the
+    error within 2σ in 32 % (median |z| 3.7), the final answers' in 93–98 %. The 9 of 71 noisy answers that fired
+    where the noise-free run did not were better than the two-point answers they replaced in 5 (Ŵ₁).
   - Forward-model error fires it too: with the 256-stream truths it fired on 3 of the 12 test profiles where truths at
     the retrieval's own stream count did not.
 - **Where.** From the top, greedy adds the candidate that most raises the DOFS of the retrieval on the resulting
   grid, while the gain is at least 0.5 (the measurement then supplies at least half the new degree of freedom), up to
-  8 nodes. With none, the two-point retrieval stands. Scoring the grid that the retrieval would use makes the choice
-  insensitive to how densely the pool samples a region.
-- **Evidence** (kinked C-shaped truths, adiabatic nulls and 24 real profiles, two noise draws each):
-  - residual placement and greedy placement tie in Ŵ₁ everywhere (all p > 0.16);
-  - the hybrid ties both, runs the multi-point retrieval as often as the residual rule does (on 92–96 % of the
-    C-shapes), and zigzags less than greedy alone (0.21 against 0.35);
-  - a stricter test (a look-elsewhere threshold) missed large C-shapes;
-  - shifting the prior mean by ±1σ (about the 75th percentile of the real prior-mean errors) never changed the test's
-    decision (0 of 84 runs). Greedy's nodes moved, and −1σ hurt every method; there the hybrid beat residual
-    placement (Ŵ₁ ratio 0.80, p = 0.018) and equalled greedy.
+  8 nodes; then the core's knots are added. With none, the two-point retrieval stands. Scoring the grid that the
+  retrieval would use makes the choice insensitive to how densely the pool samples a region.
+- **Evidence for the pool** (per state an ⅛-width pool, of which every pool compared is an exact subset; 24 real
+  profiles; 44 kinked C-shapes and 3 adiabats, their truths at the retrieval's own streams; noise-free unless noted):
+  - two candidates per width come within 0.1 DOFS of eight (median 0.00); candidates inside the top width (τ 0.05, 0.1
+    and 0.2) were never needed;
+  - under every prior, at most one node is chosen past τ_I; uncorrelated, it lands at 7.5–8.0, at the interface;
+  - the core's knots are 0.6–0.75 (the interface), 0.45–0.64 and 0.32–0.41 data-determined: the veil sets in
+    gradually. At half a width the added knots are 0.2–0.3 data-determined and add at most 0.04 DOFS;
+  - a candidate within a step of τ_I paired with it in 4 of the 11 thick real profiles (0.1–0.2 widths apart), a knot
+    that moved no answer by more than 0.1 in Ŵ₁;
+  - greedy starts from the top, not from the interface: forced first, the interface left a single knot above it in
+    thick clouds, which missed kinks at τ 2–4 (thick C-shapes: Ŵ₁ 0.30 against 0.07);
+  - against the earlier pool (two per width from one width down, τ 0.05, 0.1 and 0.2, no core knots), both with ℓ one
+    width: real profiles equal (Ŵ₁ ratio 1.00, p = 0.14), C-shapes improve in 16 of the 17 that differ (Ŵ₁ 0.16
+    against 0.24, p = 0.001; the thick ones 0.07 against 0.11);
+  - the whole change (this pool, the core's knots, ℓ one width) against the earlier method (ℓ 0.5 in s): real
+    profiles tie (Ŵ₁ ratio 1.01, p = 0.7; LWP error 0.58 against 0.64 %), C-shapes improve (Ŵ₁ 0.16 against 0.33,
+    p = 0.008; the thick ones 0.07 against 0.18). With noise (one draw): real profiles tie (ratio 1.01, p = 0.18),
+    C-shapes improve (0.42 against 0.61, p = 0.002) and move less under the noise (|ΔŴ₁| 0.37 against 0.43,
+    p = 0.007), and the LWP's posterior σ covers its error as often or more (within 2σ: 85 against 77 % of the real
+    answers, 98 against 93 % of the C-shapes);
+  - where the radiances do not reach, the core's knots and the weaker correlation widen the LWP's σ: in the noisy
+    answer of one τ_bot-44 profile, 7.7 against 3.6 %, with an error of −8.5 against −1.6 %;
+  - the test's decision never depends on the pool's density, nor its false-alarm rate on the number of candidates.
+- **Evidence for the hybrid** (kinked C-shaped truths, adiabatic nulls and 24 real profiles):
+  - against greedy alone, on this pool (one noise draw): with noise they tie (Ŵ₁ p = 0.46, LWP p = 0.47); greedy alone
+    zigzags more (0.35 against 0.24 of the answers, on real profiles 0.54 against 0.25) on 0.6 more nodes. Noise-free,
+    greedy alone recovers the weak C-shapes the test passes over, as noise would hide them (better in 7 of 7,
+    p = 0.018), and spoils thick real profiles where the test keeps the adiabat (in one Ŵ₁ 5.6 against 0.23, LWP
+    error −14 %);
+  - on the earlier pool and forward model, two noise draws each:
+    - residual placement and greedy placement tie in Ŵ₁ everywhere (all p > 0.16);
+    - the hybrid ties both (no significant difference in Ŵ₁), runs the multi-point retrieval as often as the residual
+      rule does (on 92–96 % of the C-shapes), and zigzags less than greedy alone (0.21 against 0.35);
+    - a stricter test (a look-elsewhere threshold) missed large C-shapes;
+    - shifting the prior mean by ±1σ (about the 75th percentile of the real prior-mean errors) never changed the
+      test's decision (0 of 84 runs). Greedy's nodes moved, and −1σ hurt every method; there the hybrid beat residual
+      placement (Ŵ₁ ratio 0.80, p = 0.018) and equalled greedy.
 - Greedy's meshes follow the information content: 2–8 nodes, more in thin clouds, spanning about the top 35–40 % of the
   cloud. They represent the truth 2–3× worse than the best mesh with the same number of nodes, yet retrieve it better,
   because their nodes go where the data pin the values.
@@ -245,10 +315,10 @@ The hybrid: a residual test at the two-point solution decides whether nodes are 
 
 ## Open questions
 
-- How to construct the candidate pool, and with it the layer placement: both rest on the depth resolution w(τ).
 - The information-content methodology: the linearization point, the prior and the mesh are entangled.
-- ℓ. The in-situ top–base coupling (0.84) is far above the prior's (0.14). ℓ in normalized depth also ties the top
-  optical depth of thick clouds tightly to the top node, which blocks insertions there.
+- ℓ: full runs with none and with natural variability, against which to tune the conservative one.
+- Greedy's gain threshold (0.5) and node cap (8) are untuned.
 - An LM batched over many pixels, for operational scale. The forward is ready for `vmap`.
-- The operational stream criterion: the stream count judged against an S_ε with the forward-model terms of
-  operations (3D effects, inhomogeneity, gases, calibration) rather than the instrument alone.
+- The operational S_ε: the stream count judged against an S_ε with the forward-model terms of operations (3D
+  effects, inhomogeneity, gases, calibration) rather than the instrument alone. The test inherits it: forward-model
+  error left out of S_ε fires it (Node selection).

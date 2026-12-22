@@ -210,27 +210,42 @@ def choose_layering(fwd, x, s_nodes, Se, eps):
 # ============================================================================
 # 2. The prior (section Prior)
 # ============================================================================
-def _joint_prior(s_nodes, r_top, r_base, tau_bot, sigma_top, sigma_base, sigma_tau_bot, corr_length):
+def _joint_prior(s_nodes, r_top, r_base, tau_bot, sigma_top, sigma_base, sigma_tau_bot, corr_length, res_tau_bot):
     """Gaussian prior on the log state over the grid ``s_nodes``: the r_e block (the nodes and the base at s = 1) has
     the adiabatic mean from ``r_top`` to ``r_base``, standard deviations linear in s from ``sigma_top`` to
-    ``sigma_base`` (um) and exponential correlation of length ``corr_length`` in s; tau_bot is independent. Transformed
-    to the log state to first order (mean ln x_a, covariance D Sa D with D = diag(1 / x_a))."""
+    ``sigma_base`` (um) and exponential correlation of length ``corr_length`` (0: none) in s, or, given
+    ``res_tau_bot``, in resolution widths u = ln(RES_A + RES_B tau) / RES_B at tau = s res_tau_bot; tau_bot is
+    independent. Transformed to the log state to first order (mean ln x_a, covariance D Sa D with D = diag(1 / x_a))."""
     s = np.append(np.asarray(s_nodes, float), 1.0)
     x_a = np.append((r_base ** 5 + (r_top ** 5 - r_base ** 5) * (1.0 - s)) ** 0.2, tau_bot)
     sigma = sigma_top + (sigma_base - sigma_top) * s
+    c = s if res_tau_bot is None else np.log(RES_A + RES_B * s * res_tau_bot) / RES_B
+    R = np.eye(s.size) if corr_length == 0 else np.exp(-np.abs(c[:, None] - c[None, :]) / corr_length)
     Sa = np.zeros((s.size + 1, s.size + 1))
-    Sa[:-1, :-1] = sigma[:, None] * sigma[None, :] * np.exp(-np.abs(s[:, None] - s[None, :]) / corr_length)
-    Sa[:-1, :-1] += 1e-9 * np.eye(s.size)
+    Sa[:-1, :-1] = sigma[:, None] * sigma[None, :] * R + 1e-9 * np.eye(s.size)
     Sa[-1, -1] = sigma_tau_bot ** 2
     return np.log(x_a), Sa / np.outer(x_a, x_a)
 
 
-def make_climatology_prior(s_nodes, clim, corr_length=None):
+def make_climatology_prior(s_nodes, clim, corr_length=None, res_tau_bot=None):
     """The leave-one-flight-out climatological prior (`vocals_io.vocals_climatology`) on the log state over the grid
     ``s_nodes``: means and standard deviations of r_top, r_base and tau_bot from the ensemble that excludes the
-    profile's own flight. ``corr_length`` (in s) defaults to 0.5. Returns ``(x_a, Sa)``."""
+    profile's own flight. ``corr_length`` (default 0.5; 0: none) is in s, or, given ``res_tau_bot`` (the cloud's
+    optical thickness), in resolution widths (`_joint_prior`). Returns ``(x_a, Sa)``."""
     return _joint_prior(s_nodes, clim["r_top_mean"], clim["r_base_mean"], clim["tau_bot_mean"], clim["r_top_std"],
-                        clim["r_base_std"], clim["tau_bot_std"], 0.5 if corr_length is None else corr_length)
+                        clim["r_base_std"], clim["tau_bot_std"], 0.5 if corr_length is None else corr_length,
+                        res_tau_bot)
+
+
+FLAT_SIGMA = 10.0              # standard deviation of an uninformative element of the log state
+
+
+def flat_prior(s_nodes, clim):
+    """Uninformative on the nodes and tau_bot (standard deviation `FLAT_SIGMA` in the log state), the climatological
+    prior on r_base alone: the radiances do not reach the base of a thick cloud (`docs/RETRIEVAL.md`, section Prior).
+    Returns ``(x_a, Sa)``."""
+    x_a, Sa = make_climatology_prior(s_nodes, clim, 0.0)
+    return x_a, np.diag(np.r_[np.full(len(s_nodes), FLAT_SIGMA ** 2), Sa[-2, -2], FLAT_SIGMA ** 2])
 
 
 # ============================================================================
@@ -437,7 +452,7 @@ def retrieve_tau_bot(fwd, y, Se, clim, s_nodes, eps):
     retrieval starts (`docs/RETRIEVAL.md`, section Estimation). ``eps`` goes to `choose_layering`.
     Returns ``(tau_bot, sigma)``, physical."""
     x_a, Sa = _joint_prior(s_nodes, clim["r_top_mean"], clim["r_base_mean"], clim["tau_bot_mean"], 0.1, 0.1,
-                           clim["tau_bot_std"], 0.5)
+                           clim["tau_bot_std"], 0.5, None)
     res = gauss_newton_oe(fwd, y, s_nodes, choose_layering(fwd, x_a, s_nodes, Se, eps), x_a, Sa, Se,
                           eps=eps, n_iter=4, lm=1e-1, xtol=2e-2)
     tau_bot = float(fwd.split(res.x, len(s_nodes))[2])
@@ -493,20 +508,33 @@ class Pool:
     K: np.ndarray
 
 
-TOP_CANDIDATES = (0.05, 0.1, 0.2)   # tau, inside the top resolution width: sharp features at the top
-
-
 def resolution_candidates(grid, tau_bot, h=0.5, s_max=0.98):
     """Candidate node depths (normalized) at equal steps of the depth resolution: u(tau) = ln(RES_A + RES_B tau) / RES_B
-    counts resolution widths from the top, and the candidates are u(0) + k h (two per width, from one width below the
-    top) down to ``s_max`` tau_bot, plus `TOP_CANDIDATES` within the top width. Candidates within 1 % in depth of a
-    node of ``grid`` other than the top are dropped."""
+    counts resolution widths from the top, and the candidates are u(0) + k h, k >= 1 (two per width), down to ``s_max``
+    tau_bot. Candidates within 1 % in depth of a node of ``grid`` other than the top are dropped."""
     u = lambda t: np.log(RES_A + RES_B * np.asarray(t, float)) / RES_B
     n = int(np.floor((u(s_max * tau_bot) - u(0.0)) / h))
-    t = (np.exp(RES_B * (u(0.0) + h * np.arange(2, n + 1))) - RES_A) / RES_B
-    s = np.r_[[c for c in TOP_CANDIDATES if c <= s_max * tau_bot], t] / tau_bot
+    s = (np.exp(RES_B * (u(0.0) + h * np.arange(1, n + 1))) - RES_A) / RES_B / tau_bot
     knots = np.asarray(grid, float)[1:]
     return s[np.min(np.abs(np.log(s[:, None] / knots[None, :])), axis=1, initial=np.inf) > 0.01]
+
+
+def veiled_core_knots(tau_i, tau_bot):
+    """Normalized depths of the veiled core's knots: the interface ``tau_i`` (`interface_depth`) and below it the
+    resolution lattice at one width, u(tau_i) + k, down to one width above the base; none if the interface lies within
+    a width of the base (`docs/RETRIEVAL.md`, section Node selection)."""
+    u = lambda t: np.log(RES_A + RES_B * np.asarray(t, float)) / RES_B
+    k = np.arange(int(np.floor(u(tau_bot) - u(tau_i))))
+    return (np.exp(RES_B * (u(tau_i) + k)) - RES_A) / RES_B / tau_bot
+
+
+def interface_depth(table, r_top, transport_depth):
+    """The optical depth of the veiled core's interface: where the transport depth (1 - g) tau reaches
+    ``transport_depth`` (1: the end of the forward drift; 1 - g/e: the e-folding of directional memory), g the asymmetry
+    factor of the table's first band (0.55 um, the deepest-seeing) at the cloud-top r_e (`docs/RETRIEVAL.md`, section
+    Node selection)."""
+    re = np.linspace(float(table["re_min"]), float(table["re_max"]), int(table["n_re"]))
+    return transport_depth / (1.0 - float(np.interp(r_top, re, np.asarray(table["leg"])[0, :, 1])))
 
 
 def candidate_pool(fwd, x, s_nodes, s_cand, Se, eps):
