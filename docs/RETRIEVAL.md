@@ -136,16 +136,35 @@ reflectance (`noise_model.band_calibrated`).
 - Tight where the measurement is blind. The radiances pin the top (averaging-kernel diagonal about 1) and τ_bot, and
   the base is about 80 % prior-determined.
 - **ℓ sets how much structure the prior supplies**, from none to natural variability:
-  - **one resolution width** (the default, the conservative choice): the prior ties what the measurement cannot
-    separate and leaves resolved structure nearly free (correlation 0.37 at one width, 0.14 at two), alike at every
-    τ_bot;
+  - **two resolution widths** (the default): the longest ℓ that costs no resolved structure. The prior ties what the
+    measurement cannot separate and leaves resolved structure nearly free (correlation 0.61 at one width, 0.37 at two),
+    alike at every τ_bot;
   - none (ℓ = 0): the standard deviations alone;
   - natural variability: the in-situ deviations from the climatological adiabat are about stationary in s, with ℓ
-    2.6–4.3 in s by class and a top–base correlation of about 0.8. ℓ = 4 in s.
+    2.6–4.3 in s by class (over all classes 2.6, and 2.4–3.0 without any one flight) and a top–base correlation of
+    about 0.8. ℓ = 4 in s.
   - In s, ℓ ties the top optical depths of a thick cloud to the top node (at τ_bot 40, τ 0–2 lie within 0.05), which
     blocks insertions there. In widths, the shallowest node greedy picks does not depend on τ_bot.
-  - Against ℓ = 0.5 in s on the earlier pool (Node selection), noise-free: real profiles tie (Ŵ₁ p = 0.58; LWP error
-    0.53 against 0.64 %), C-shapes improve (Ŵ₁ 0.24 against 0.33, p = 0.13).
+  - Campaigns on the 125 real profiles and the 44 C-shapes (Node selection), two noise draws each. Medians; the shift by
+    noise is the rms difference in ln r_e between an answer and its noise-free one; the zigzags are the answers with two
+    or more turns; A is the smallest averaging-kernel diagonal of the knots above the veiled core:
+
+    | ℓ | shift by noise | zigzags | A | Ŵ₁, real, noisy | LWP error, real, noisy | Ŵ₁, C-shapes, noise-free | Ŵ₁, C-shapes, noisy |
+    |---|---|---|---|---|---|---|---|
+    | none | 0.030 | 27 % | 0.97 | 0.80 | 1.77 % | 0.10 | 0.50 |
+    | ½ width | 0.031 | 26 % | 0.96 | 0.80 | 1.80 % | 0.13 | 0.51 |
+    | 1 width | 0.029 | 22 % | 0.96 | 0.80 | 1.82 % | 0.16 | 0.50 |
+    | **2 widths** | 0.027 | 18 % | 0.94 | 0.78 | 1.79 % | 0.17 | 0.47 |
+    | 4 widths | 0.024 | 10 % | 0.93 | 0.74 | 1.68 % | 0.37 | 0.56 |
+    | natural variability | 0.017 | 2 % | 0.81 | 0.65 | 1.48 % | 0.46 | 0.62 |
+
+    - Under noise a longer ℓ is better on the real profiles, step by step (Ŵ₁, paired: 2 widths against 1, better in 66 %,
+      p = 1e-4; 4 against 2, 66 %, p = 3e-5; natural variability against 2 widths, 62 %, p = 8e-4).
+    - From 4 widths on, the prior smooths kinks: noise-free C-shapes are worse than at 2 widths (p = 0.008; natural
+      variability p = 0.001), and with noise the LWP's σ covers fewer of their errors (within 2σ 82 % at 4 widths, 88 %
+      at natural variability, 94 % at 2 widths).
+    - Natural variability gives the best answers on the real profiles because it describes them: the prior to use where the
+      population is trusted, at the price of kinks.
 - **Uninformative** (`flat_prior`): σ 10 in the log state on the nodes and τ_bot, the climatology on r_base alone.
   - The radiances determine the knots above the veiled core and its interface (data-only σ 0.25–0.9 µm, against the
     climatology's 1.3–3.1), but not r_base where τ_bot ≥ 10 (6–35 µm).
@@ -225,9 +244,14 @@ the measurement does not reject it, and fewer zigzags.
   - Forward-model error fires it too: with the 256-stream truths it fired on 3 of the 12 test profiles where truths at
     the retrieval's own stream count did not.
 - **Where.** From the top, greedy adds the candidate that most raises the DOFS of the retrieval on the resulting
-  grid, while the gain is at least 0.5 (the measurement then supplies at least half the new degree of freedom), up to
-  8 nodes; then the core's knots are added. With none, the two-point retrieval stands. Scoring the grid that the
-  retrieval would use makes the choice insensitive to how densely the pool samples a region.
+  grid, while the gain is at least 0.5 (the measurement then supplies at least half the new degree of freedom); then the
+  core's knots are added. With none, the two-point retrieval stands. Scoring the grid that the retrieval would use makes
+  the choice insensitive to how densely the pool samples a region.
+  - The threshold, on the campaigns of the section Prior, at ℓ two widths. Higher ones lose kinks: at 0.6 the noise-free
+    C-shapes are worse in 8 of the 9 that change (Ŵ₁ p = 0.011; with noise p = 0.06), at 0.7 their median Ŵ₁ is 0.40
+    against 0.17. At 0.4 next to nothing changes; 0.3 adds zigzags (24 against 18 % of the noisy real answers) and
+    improves nothing. The real profiles' Ŵ₁ and LWP do not depend on it (0.3–0.7, all p > 0.08).
+  - The number of nodes needs no cap: down to a threshold of 0.1 and under every prior, greedy chose at most 7.
 - **Evidence for the pool** (per state an ⅛-width pool, of which every pool compared is an exact subset; 24 real
   profiles; 44 kinked C-shapes and 3 adiabats, their truths at the retrieval's own streams; noise-free unless noted):
   - two candidates per width come within 0.1 DOFS of eight (median 0.00); candidates inside the top width (τ 0.05, 0.1
@@ -265,9 +289,10 @@ the measurement does not reject it, and fewer zigzags.
     - shifting the prior mean by ±1σ (about the 75th percentile of the real prior-mean errors) never changed the
       test's decision (0 of 84 runs). Greedy's nodes moved, and −1σ hurt every method; there the hybrid beat residual
       placement (Ŵ₁ ratio 0.80, p = 0.018) and equalled greedy.
-- Greedy's meshes follow the information content: 2–8 nodes, more in thin clouds, spanning about the top 35–40 % of the
-  cloud. They represent the truth 2–3× worse than the best mesh with the same number of nodes, yet retrieve it better,
-  because their nodes go where the data pin the values.
+- Greedy's meshes follow the information content: 2–4 nodes with the top, more in thick clouds (mostly 2 at τ_bot below
+  4, 4 at 15 and above), the deepest at a median 0.28 τ_bot. On the earlier pool they represented the truth 2–3× worse
+  than the best mesh with the same number of nodes, yet retrieved it better, because their nodes go where the data pin
+  the values.
 - **No re-meshing.** Re-selecting nodes at the multi-point solution and retrieving again moved C-shape retrievals by
   a median 7–9 posterior σ, reached a fixed point within 3 passes in only 4–7 of 32, improved Ŵ₁ in about half of
   them (median ratio 0.89 noise-free, 2.15 noisy) and cost 0.5–0.6 of the pipeline per pass. Greedy linearized at the
@@ -338,8 +363,6 @@ the measurement does not reject it, and fewer zigzags.
 ## Open questions
 
 - The information-content methodology: the linearization point, the prior and the mesh are entangled.
-- ℓ: full runs with none and with natural variability, against which to tune the conservative one.
-- Greedy's gain threshold (0.5) and node cap (8) are untuned.
 - The error budget of operations (3D effects, inhomogeneity, gases, calibration), above all how its terms correlate
   between views: that, more than their size, decides whether the 64-stream error matters (`PORT_NOTES.md`, *Streams,
   Fourier modes and views*). The insertion test inherits it: forward-model error left out of S_ε fires it (Node

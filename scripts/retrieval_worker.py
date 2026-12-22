@@ -20,7 +20,7 @@ Env:
   VE_ERROR_TABLE, VE_ERROR_SIGMA  the v_e error term: an optics table at another v_e, and the v_e uncertainty
   PRIOR                     the prior: "s:<l>" or "u:<l>", the climatology with correlation length <l> in normalized
                             depth or in resolution widths (0: none); "flat", uninformative but for r_base (default
-                            "u:1"; section Prior)
+                            "u:2"; section Prior)
   VC_DEPTH                  the transport depth of the veiled core's interface (default 1; "none": no core knots); its
                             knots (the interface and one per resolution width below it) replace the candidates there
                             and within a step above it (section Node selection)
@@ -52,7 +52,7 @@ VE_ERROR_SIGMA = float(os.environ["VE_ERROR_SIGMA"]) if os.environ.get("VE_ERROR
 if bool(VE_ERROR_TABLE) != (VE_ERROR_SIGMA is not None):
     raise SystemExit("VE_ERROR_TABLE and VE_ERROR_SIGMA go together")
 NOISE_SEED = int(os.environ["NOISE_SEED"]) if os.environ.get("NOISE_SEED") else None
-PRIOR = os.environ.get("PRIOR") or "u:1"
+PRIOR = os.environ.get("PRIOR") or "u:2"
 VC_DEPTH = None if os.environ.get("VC_DEPTH") == "none" else float(os.environ.get("VC_DEPTH") or 1.0)
 CURVATURE_LAMBDA = float(os.environ.get("CURVATURE_LAMBDA") or 0.0)
 NOISE = oc.noise()

@@ -621,11 +621,11 @@ def _dofs(F, Sa):
     return float(np.trace(np.linalg.solve(F + np.linalg.inv(Sa), F)))
 
 
-def greedy_nodes(pool, Se, prior_builder, min_gain=0.5, k_max=8):
+def greedy_nodes(pool, Se, prior_builder, min_gain=0.5):
     """Greedy node selection on the pool: from the two-point grid (the top), add the candidate that most raises the
     DOFS of the retrieval on the resulting grid, under ``prior_builder(grid) -> (x_a, Sa)``, while that gain is at least
-    ``min_gain`` (the measurement then supplies at least half of the new degree of freedom), up to ``k_max`` nodes.
-    Scoring the grid the retrieval would use makes the choice insensitive to how densely the pool samples a region.
+    ``min_gain`` (the measurement then supplies at least half of the new degree of freedom). Scoring the grid the
+    retrieval would use makes the choice insensitive to how densely the pool samples a region.
     Returns ``(sel, info)``: sorted pool indices (top first) and the order, gains and DOFS path."""
     P = pool.s.size
     F = pool.K.T @ np.linalg.solve(Se, pool.K)
@@ -635,7 +635,7 @@ def greedy_nodes(pool, Se, prior_builder, min_gain=0.5, k_max=8):
         return _dofs(T.T @ F @ T, prior_builder(pool.s[sel])[1])
 
     sel, order, gains, path = [0], [0], [], [dofs_of([0])]
-    while len(sel) < min(k_max, P - 1):
+    while len(sel) < P - 1:
         cands = [j for j in range(1, P - 1) if j not in sel]
         vals = [dofs_of(sorted(sel + [j])) for j in cands]
         best = int(np.argmax(vals))

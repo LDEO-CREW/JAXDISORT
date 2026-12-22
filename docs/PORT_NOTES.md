@@ -249,7 +249,7 @@ in `~/ext/f32study`), against Stamnes' DISORT 4.0.99 in single precision (which 
 ## Stage 2 (branch `retrieval`)
 
 The branch is `main` and the retrieval pipeline built on `jaxdisort`; it replaces earlier retrieval code, and fixes to
-the solver reach it by merging `main`. Stage 2 builds and tests the pipeline; it runs no campaigns. The method is in
+the solver reach it by merging `main`. Stage 2 builds, tests and tunes the pipeline. The method is in
 `docs/RETRIEVAL.md`, the analysis of layering and stream errors in `docs/LAYERING_AND_STREAMS.md`. Study scripts and
 data live outside the repository, in the workspace's `stage2_runs/`.
 
@@ -266,9 +266,11 @@ data live outside the repository, in the workspace's `stage2_runs/`.
 - The candidate pool is settled: candidates every half resolution width from the top, down to a step above the veiled
   core's interface at transport depth 1; below it fixed knots, the interface and one per width, added after greedy,
   which starts from the top (`RETRIEVAL.md`, Node selection).
-- The prior stays the climatology (uninformative would only mean a larger uncertainty), with correlation length one
-  resolution width, the conservative choice, as the default. No correlation and natural variability (ℓ = 4 in s) are
-  variants for the campaign runs, a later session, against which the conservative ℓ is tuned (`RETRIEVAL.md`, Prior).
+- The prior stays the climatology (uninformative would only mean a larger uncertainty), with correlation length two
+  resolution widths, the longest that costs no resolved structure, as the default. Natural variability (ℓ = 4 in s) is
+  the variant for a population that is trusted (`RETRIEVAL.md`, Prior).
+- Greedy's gain threshold is 0.5, without a cap on the nodes (`RETRIEVAL.md`, Node selection). This and the correlation
+  length were set on the evidence of the campaigns of 2026-12-22, in the user's absence: to be confirmed.
 - The curvature penalty is ported in its adiabat-neutral form only, disabled (λ = 0).
 - No re-meshing (*Re-meshing*).
 - The LM runs per profile on the host; the forward evaluations of a campaign are batched on the GPU (`RETRIEVAL.md`,
@@ -480,14 +482,15 @@ a median 0.05 noise units (at most 0.7) and left the 64-stream error unchanged.
 
 **Campaigns** (`scripts/retrieval_campaign.py`; 2026-12-22, one A100-SXM4-40GB with 12 hardware threads;
 `stage2_runs/batch/gpu`). The 125 profiles: 4.0 min, 6.9 with an empty compilation cache, against 110 on 16 hardware
-threads with one pinned process each and no GPU. All converged, 39 with a multi-node stage, the layering checks at most
-0.094.
+threads with one pinned process each and no GPU; 3.0–3.7 min for each further campaign in the same process
+(`stage2_runs/tuning/campaigns.py`). With the current defaults, noise-free: 40 with a multi-node stage, the layering
+checks at most 0.098, one answer short of the tight stop (92: its cost still falls by about 0.1 per damped step after
+the 20 iterations).
 - The answers equal those of a CPU to a median 4e-9 in ln x (at most 6e-7).
 - Knot intervals due equal shares of the layers are common, since the candidates lie at equal steps of depth resolution.
   The upper one gets the odd layer (`layers.depth_resolution_edges`): left to rounding, it differed between CPU and GPU.
 - The insertion test of four profiles (72, 77, 96, 125) lies within 0.05 of its threshold of 2, where the pool's layering
-  can decide it. On 24 and on 48 layers 72 and 96 fire and 77 and 125 do not; the campaign, on fewer, has 96 and 125
-  fire (`stage2_runs/batch/tie/borderline.py`).
+  can decide it; in the campaign 72, 96 and 125 fire.
 - Units per second on the GPU (64 streams, corrected forward; a unit is one band of one profile):
 
   | Layers | units per call | reflectances | 3 Jacobian columns | GPU memory (Jacobian) |
@@ -509,7 +512,8 @@ of 12 test profiles (the thinnest, the thickest and the most jagged), noise-free
 retrieved and both stages' answers meet the layering tolerance in full; each final answer moves by at most ε + 2ε/3
 posterior σ when re-solved, from itself, on every layer halved twice (ε for the layering, ε/3 for each of the two tight
 stops); the analysis and the standard figures run: 3 passed in 19 minutes, the campaign on the GPU and the re-solves on
-12 hardware threads shared with other runs. With one process per profile, 6 at once, the
+12 hardware threads shared with other runs; on the campaign's batched forward the re-solves take
+about 2 minutes, warm (`stage2_runs/tuning/resolve_check.py`). With one process per profile, 6 at once, the
 corrected forward, ×1.5 tiers and the resolved truths (2026-12-21, cold compilation
 cache): 3 passed in 34 minutes; per profile a median 7.1 minutes (4.8–16.7; the uncorrected forward on ×2 tiers 9.5,
 2026-12-16); 8 or 12 layers per stage (uncorrected 16 or 32); layering checks at the answers at most 0.088 (estimate)
