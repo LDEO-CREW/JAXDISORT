@@ -263,7 +263,8 @@ data live outside the repository, in the workspace's `stage2_runs/`.
 - Node selection is the hybrid rule: the residual test decides whether to add nodes, greedy decides where.
 - The curvature penalty is ported in its adiabat-neutral form only, disabled (λ = 0).
 - No re-meshing (*Re-meshing*).
-- The LM runs per profile on the host; an LM batched over pixels is a TODO.
+- The LM runs per profile on the host; the forward evaluations of a campaign are batched on the GPU (`RETRIEVAL.md`,
+  section Campaigns).
 - 64 streams and 32 Fourier modes; 32 views generated outside 5° of backscatter (glory geometries are operationally
   rare), and 8 more in their gaps for the truths (*Streams, Fourier modes and views*).
 - "Operationally sufficient" accuracy is, for now, a retrieval bias of at most about 0.3 posterior σ under the
@@ -405,15 +406,54 @@ about half a pipeline per pass; even selection at the truth retrieves no better.
   of 48 at 48 streams, and within 0.003 noise units of 64 at 64 streams (24 modes: 0.12; 16: 0.78; 22 realistic
   states, 32 views).
 - Streams. Against 256 streams (224 → 256 moved a median 0.12 noise units), linearized at the 12 test answers, 48
-  streams bias them a median 0.19 posterior σ (at most 0.79), 64 streams 0.13 (0.45) and 96 streams 0.08 (0.17), at
-  21 views outside the glory; with the 3 views within 3° of backscatter, 48 streams reach 3.1 σ. At the 32 views, 64
-  streams err a median 2.2 noise units (at most 3.8), 0.24 % in radiance (at most 0.62 %), and bias the answers a
-  median 0.26 σ (at most 0.59). The error is largest in thin clouds, the non-absorbing bands and at scattering angles
-  of 160–175°: multiple scattering near backscatter, which TMS does not correct.
+  streams bias them a median 0.19 posterior σ (at most 0.79), 64 streams 0.13 (0.45) and 96 streams 0.08 (0.17), at 21
+  views outside the glory; with the 3 views within 3° of backscatter, 48 streams reach 3.1 σ. At the 32 views, 64
+  streams err a median 2.2 noise units (at most 3.8), 0.07 % rms in radiance (a profile's worst point: a median 0.24
+  %, at most 0.62 %), and bias the answers a median 0.26 σ (at most 0.59). The error is largest in thin clouds, the
+  non-absorbing bands and at scattering angles of 160–175°: multiple scattering near backscatter, which TMS does not
+  correct.
+- **64 streams stay; a fixed stream correction is a possibility, not adopted** (2026-12-22; `stage2_runs/streams`): at
+  most a check in research, not for operations. F₂₅₆(x̂) − F₆₄(x̂), evaluated once at the two-point answer x̂ on its
+  own layers, would be added to the 64-stream forward as a constant. Over the 125 profiles, linearized at the
+  two-point answers (bias in posterior σ, in its worst direction; false and missed insertions against an exact
+  forward, which fires on 35):
+
+  | Streams | error, noise units, median (largest) | bias, median (largest) | bias > 0.3σ | insertions false / missed | forward per layer, 9 bands, one thread |
+  |---|---|---|---|---|---|
+  | 48 | 2.6 (4.6) | 0.15 (0.81) | 13 % | 6 / 2 | 0.17 s |
+  | 64 | 2.2 (3.7) | 0.28 (0.60) | 42 % | 5 / 0 | 0.27 s |
+  | 96 | 1.5 (3.3) | 0.02 (0.15) | 0 % | 2 / 1 | 0.65 s |
+  | 128 | 1.2 (2.9) | 0.06 (0.38) | 1 % | 0 / 0 | 1.1 s |
+  | 64 and the correction from 128 | 1.2 (3.0) | 0.06 (0.39) | 1 % | 0 / 0 | 0.27 s |
+  | 64 and the correction from 256 | 0.13 (1.2) | 0.02 (0.20) | 0 % | 0 / 0 | 0.27 s |
+
+  - The bias does not fall steadily with the stream count (48 beats 64, 96 beats 128): it is the part of the error
+    that looks like a change of state, and that part changes sign. A low bias at one count is no guarantee.
+  - Solved in full on 16 profiles (32 modes, without the floor on f below), the correction leaves the two-point
+    answers within 0.003σ, and 10 multi-node answers within a median 0.03σ (at most 0.09σ), of those with the
+    correction re-evaluated at the answer; at 64 streams they are off by up to 0.68σ and 0.79σ.
+  - More streams for some profiles only would need a predictor of the bias. The size of the stream error is a poor one
+    (rank correlation 0.2–0.4); a trial forward at 96 streams, projected on the state, finds 49 of the 52
+    profiles above 0.3σ, but then the correction is already paid for.
+  - It costs 27–70 s per profile on one thread (9 bands, 8 or 12 layers, 32 modes), once.
+  - It needs a positive floor on f. The NT corrections, which make the single scattering exact whatever the number of
+    modes, are off where no layer truncates (f = 0 throughout); at 256 streams that is common, and 32 modes then err by
+    0.3–0.8 noise units (three profiles). With f ≥ 1e-12 they err by 0.03–0.05.
+- **Does the 64-stream bias matter in operations?** (`stage2_runs/streams/budget.py`; linearized, 124 profiles.) It
+  depends on how the other forward-model errors correlate between views. With the 0.7 % and 2.7 % of Buggee and
+  Pilewskie (2025) added to S_ε, independent or correlated over 10° of zenith, 4–6 % and 0–4 % of the profiles stay
+  above 0.3σ (41 % without); common to a band's views, as a calibration error is, they change nothing. The stream
+  error's own second moment over the other flights, added to S_ε, leaves a median 0.11σ (at most 0.42; 2 % above
+  0.3σ) and widens σ by at most 3 %, at no extra solve.
+- **Fewer streams are no route to operations** (`stage2_runs/streams/lowstream.py`). 32 streams cost 4 times less per
+  layer than 64 and bias the answers a median 0.66σ (at most 2.4); 16 cost 42 times less, 3.0σ (9.2). With one
+  256-stream correction, 32 streams keep a median 0.03σ (at most 1.2; 4 % above 0.3σ). Operational multi-view
+  retrievals are 10³–10⁴ times cheaper than ours, with radiative transfer that is simplified, tabulated or emulated;
+  the literature agrees on no one route (`stage2_runs/streams_literature.md`).
 - Practice (`LAYERING_AND_STREAMS.md`, section 4): DISORT's documentation advises at least 16 streams for intensities
   and libRadtran defaults to 16; the MODIS Collection 6 cloud tables use 64, with exact single scattering; TMS
   reflectances of a water cloud err 0.26–0.44 % at 16–128 streams, flattening near the glory and cloudbow (Korkin et
-  al. 2012), as ours do (0.24 % at 64); benchmarks run 360–720 streams. 256 streams are not converged where δ-M still
+  al. 2012), as ours do (0.07 % rms at 64); benchmarks run 360–720 streams. 256 streams are not converged where δ-M still
   truncates the phase function: the largest droplets need 512–1024 streams at 0.55–1.24 µm, and 256 → 512 moved the
   reflectances by up to 0.39 noise units on a large-droplet profile at 0.55 µm (512 → 1024: 0.015).
 - Cost on one core (9 bands, 32 layers, forward / 5-parameter Jacobian): 48 streams and 32 modes 2.5 / 10.7 s, 64 and
@@ -424,17 +464,45 @@ ffbe8be1a91fee50). Discrete ordinates through each in-situ profile, every sample
 (error estimate ≤ 0.01 noise units), a stream correction to 256 streams and 96 Fourier modes at the start layering, and
 its resolved part where 256 streams still truncate the phase function (truncation fraction above 1e-6: 512 streams at
 0.55–1.24 µm, 1024 at 0.55 µm for the largest droplets; on 4 layers, which moves it by at most 0.0003 noise units
-against 32). Their errors are negligible: computed directly at 256 streams on four profiles the truths differ from the
-composed ones by at most 0.02 noise units (6e-5 relative), against the retrieval's own 64-stream error of a median 2.2
-noise units. The resolved part moved them by a median 0.05 noise units (at most 0.7) and left the 64-stream error
-unchanged.
+against 32). Their errors are negligible against the retrieval's own 64-stream error, a median 2.2 noise units: computed
+directly at 256 streams, three profiles differ from the composed truths by at most 0.0012 noise units. A fourth (93)
+differs by 0.019, all at 0.55 µm; the composed truth is the converged one there (recomputed, it moves by 4e-5, and its
+stream correction by 1.4e-4 from 64 to 128 layers), so the outlier is that direct run. The resolved part moved them by
+a median 0.05 noise units (at most 0.7) and left the 64-stream error unchanged.
 
-**Retrieval test** (`pydisotest/retrieval_test.py`, opt-in: name the file, or `--jaxdisort-tests=all`). The worker
-end to end on 12 test profiles (the thinnest, the thickest and the most jagged), noise-free, one pinned core each, 6
-at once, with the persistent compilation cache; then three checks: every profile is retrieved and both stages'
-answers meet the layering tolerance in full; each final answer moves by at most ε + 2ε/3 posterior σ when re-solved,
-from itself, on every layer halved twice (ε for the layering, ε/3 for each of the two tight stops); the analysis and
-the standard figures run. With the corrected forward, ×1.5 tiers and the resolved truths (2026-12-21, cold compilation
+**Campaigns** (`scripts/retrieval_campaign.py`; 2026-12-22, one A100-SXM4-40GB with 12 hardware threads;
+`stage2_runs/batch/gpu`). The 125 profiles: 4.0 min, 6.9 with an empty compilation cache, against 110 on 16 hardware
+threads with one pinned process each and no GPU. All converged, 39 with a multi-node stage, the layering checks at most
+0.094.
+- The answers equal those of a CPU to a median 4e-9 in ln x (at most 6e-7).
+- Knot intervals due equal shares of the layers are common, since the candidates lie at equal steps of depth resolution.
+  The upper one gets the odd layer (`layers.depth_resolution_edges`): left to rounding, it differed between CPU and GPU.
+- The insertion test of four profiles (72, 77, 96, 125) lies within 0.05 of its threshold of 2, where the pool's layering
+  can decide it. On 24 and on 48 layers 72 and 96 fire and 77 and 125 do not; the campaign, on fewer, has 96 and 125
+  fire (`stage2_runs/batch/tie/borderline.py`).
+- Units per second on the GPU (64 streams, corrected forward; a unit is one band of one profile):
+
+  | Layers | units per call | reflectances | 3 Jacobian columns | GPU memory (Jacobian) |
+  |---|---|---|---|---|
+  | 8 | 72 | 990 | 400 | 6.5 GB |
+  | 24 | 24 | 265 | 117 | 5.3 GB |
+
+  The 16 CPU processes reach 45 and 14 on 8 layers.
+- 77 % of the places in the calls are filled, and the GPU is computing for 180 of the 211 s between the first call and the
+  last; the rest is mostly tracing and loading the 12 compiled functions. A function compiles in 19–42 s alone.
+- Two runs on the GPU give the same bits.
+- The 12 test profiles: 1.6 min on the GPU; without one, 13.1 min on 10 hardware threads (first run of the functions), where
+  the pool of processes took 12.2 on 16.
+- Not adopted: 5 columns per unit (an estimated 10 % more GPU time over the campaign's Jacobians); XLA's autotuning off
+  (compiles in 28 instead of 42 s, runs 8 % slower).
+
+**Retrieval test** (`pydisotest/retrieval_test.py`, opt-in: name the file, or `--jaxdisort-tests=all`). A campaign
+of 12 test profiles (the thinnest, the thickest and the most jagged), noise-free; then three checks: every profile is
+retrieved and both stages' answers meet the layering tolerance in full; each final answer moves by at most ε + 2ε/3
+posterior σ when re-solved, from itself, on every layer halved twice (ε for the layering, ε/3 for each of the two tight
+stops); the analysis and the standard figures run: 3 passed in 19 minutes, the campaign on the GPU and the re-solves on
+12 hardware threads shared with other runs. With one process per profile, 6 at once, the
+corrected forward, ×1.5 tiers and the resolved truths (2026-12-21, cold compilation
 cache): 3 passed in 34 minutes; per profile a median 7.1 minutes (4.8–16.7; the uncorrected forward on ×2 tiers 9.5,
 2026-12-16); 8 or 12 layers per stage (uncorrected 16 or 32); layering checks at the answers at most 0.088 (estimate)
 and 0.081 (full); the same nodes, χ² and W1 as the uncorrected forward, whose answers are a median 0.03 posterior σ away

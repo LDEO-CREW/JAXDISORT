@@ -1,8 +1,6 @@
 import json
-import os
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -13,8 +11,8 @@ from JAXDISORT import layers, osse_config as oc, retrieval_oe as roe
 # ======================================================================================================
 # Test Problem retrieval: the retrieval test (opt-in: name this file, or pytest --jaxdisort-tests=all)
 # ======================================================================================================
-# The worker end to end on 12 VOCALS-REx profiles (the thinnest, the thickest and the most jagged), noise-free, one
-# pinned core each, then the analysis and the standard figures. Needs the workspace data that `osse_config` names: the
+# A campaign (`scripts/retrieval_campaign.py`) of 12 VOCALS-REx profiles (the thinnest, the thickest and the most
+# jagged), noise-free, then the analysis and the standard figures. Needs the workspace data that `osse_config` names: the
 # truth bundle, the optics table and the truth radiance cache (`scripts/generate_osse_radiances.py`).
 
 PROFILES = (95, 20, 93, 1, 105, 102, 39, 13, 49, 119, 42, 40)
@@ -26,18 +24,13 @@ def out_dir(tmp_path_factory):
     if not oc.RADIANCE_CACHE.exists():
         pytest.skip(f"needs the truth radiance cache {oc.RADIANCE_CACHE}")
     out = tmp_path_factory.mktemp("retrieval")
-    env = dict(os.environ, PIN_CORES="1", JAX_PLATFORMS="cpu", OPENBLAS_NUM_THREADS="1",
-               JAX_COMPILATION_CACHE_DIR=os.path.expanduser("~/.cache/jaxdisort_compilation"))
-    run = lambda i: subprocess.run([sys.executable, str(SCRIPTS / "retrieval_worker.py"), str(i), str(out / str(i))],
-                                   env=env, capture_output=True, text=True)
-    with ThreadPoolExecutor(max(1, os.cpu_count() // 2)) as pool:          # About one worker per physical core
-        done = list(pool.map(run, PROFILES))
-    for i, proc in zip(PROFILES, done):
-        assert proc.returncode == 0, (i, proc.stderr[-2000:])
+    proc = subprocess.run([sys.executable, str(SCRIPTS / "retrieval_campaign.py"), str(out), *map(str, PROFILES)],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr[-2000:]
     return out
 
 
-def test_worker(out_dir):
+def test_campaign(out_dir):
     """Every profile is retrieved, and every stage's answer meets the layering tolerance in full."""
     for i in PROFILES:
         rec = json.loads((out_dir / f"{i}.json").read_text())

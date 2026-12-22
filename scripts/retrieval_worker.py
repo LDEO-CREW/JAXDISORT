@@ -34,12 +34,14 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", str(Path(sys.argv[2]).resolve().parent / "jax_cache"))  # Read by JAX
+if __name__ == "__main__":                                                              # Read by JAX
+    os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", str(Path(sys.argv[2]).resolve().parent / "jax_cache"))
 from JAXDISORT import runtime_setup                                                    # noqa: E402
 runtime_setup.setup()                                                                   # Before JAX computes
 from JAXDISORT import layers, optics_table as ot, osse_config as oc, retrieval_oe as roe, vocals_io as vio   # noqa
 
 RETRIEVAL_OPTICS_CACHE = os.environ.get("RETRIEVAL_OPTICS_CACHE")
+OPTICS = RETRIEVAL_OPTICS_CACHE or str(oc.OPTICS_CACHE)        # The table the retrieval assumes
 VE_ERROR_TABLE = os.environ.get("VE_ERROR_TABLE")
 VE_ERROR_SIGMA = float(os.environ["VE_ERROR_SIGMA"]) if os.environ.get("VE_ERROR_SIGMA") else None
 if bool(VE_ERROR_TABLE) != (VE_ERROR_SIGMA is not None):
@@ -48,7 +50,7 @@ NOISE_SEED = int(os.environ["NOISE_SEED"]) if os.environ.get("NOISE_SEED") else 
 CORR_LENGTH = float(os.environ["CORR_LENGTH"]) if os.environ.get("CORR_LENGTH") else None
 CURVATURE_LAMBDA = float(os.environ.get("CURVATURE_LAMBDA") or 0.0)
 NOISE = oc.noise()
-GN_KW = dict(n_iter=12, lm=1e-2, xtol=2e-3, cost_rtol=0.01, verbose=True)    # The campaign stop
+GN_KW = dict(n_iter=12, lm=1e-2, xtol=2e-3, cost_rtol=0.01, verbose=__name__ == "__main__")    # The campaign stop
 # The tight stop: the Newton decrement, at a third of the layering tolerance (section Estimation)
 TIGHT = dict(GN_KW, n_iter=20, xtol=None, cost_rtol=None, ntol=oc.LAYER_EPS / 3)
 S_DENSE = np.linspace(0.0, 1.0, 50)            # Normalized depths of the stored dense profiles
@@ -150,7 +152,12 @@ def _persisted(out_prefix, tag, cfg):
     return None, None
 
 
-def main(index, out_prefix):
+def forward_of(table_path):
+    """The retrieval's forward model on the optics table at ``table_path``."""
+    return oc.build_forward(oc.bands_of(ot.load_table(table_path)), "retrieval")
+
+
+def main(index, out_prefix, forward_of):
     profiles = vio.load_all_profiles(oc.VOCALS_DATA)
     truth = profiles[index]
     cfg = config_key(index)
@@ -168,7 +175,7 @@ def main(index, out_prefix):
         if zA is None:
             # The forward, the observation and its error covariance
             table = ot.load_table(RETRIEVAL_OPTICS_CACHE) if RETRIEVAL_OPTICS_CACHE else oc.load_optics(oc.OPTICS_CACHE)
-            fwd = oc.build_forward(oc.bands_of(table), "retrieval")
+            fwd = forward_of(OPTICS)
             radiance = oc.load_radiance(oc.RADIANCE_CACHE, index)
             if abs(float(radiance["tau_bot"]) - truth.tau_bot) > 1e-6:
                 raise ValueError("the radiance cache and the truth profiles disagree")
@@ -183,7 +190,7 @@ def main(index, out_prefix):
                 # the climatological adiabat with the pre-retrieved tau_bot
                 tau_pre = roe.retrieve_tau_bot(fwd, y, Se, clim, roe.TWO_POINT, oc.LAYER_EPS)
                 table_ve = ot.load_table(VE_ERROR_TABLE)
-                fwd_ve = oc.build_forward(oc.bands_of(table_ve), "retrieval")
+                fwd_ve = forward_of(VE_ERROR_TABLE)
                 x = roe.make_climatology_prior(roe.TWO_POINT, dict(clim, tau_bot_mean=tau_pre[0]))[0]
                 s_edges = roe.choose_layering(fwd, x, roe.TWO_POINT, Se, oc.LAYER_EPS)
                 Se_ve, K_ve = roe.parameter_error_cov(
@@ -254,4 +261,4 @@ def main(index, out_prefix):
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]), sys.argv[2])
+    main(int(sys.argv[1]), sys.argv[2], forward_of)

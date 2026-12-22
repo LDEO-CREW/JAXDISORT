@@ -153,21 +153,22 @@ class RetrievalForward:
         s_knots, vals, tau_bot = self._knots_vals(x, s_nodes)
         return self._reflectance(s_knots, vals, tau_bot, s_edges, omega_tables, leg_tables)
 
-    def forward(self, x, s_nodes, s_edges):
-        """The reflectances at the log state ``x`` on the grid ``s_nodes`` and the layer edges ``s_edges``."""
+    def forward(self, x, s_nodes, s_edges, bands=slice(None)):
+        """The reflectances at the log state ``x`` on the grid ``s_nodes`` and the layer edges ``s_edges``, in the
+        slice ``bands`` of the bands."""
         if self._fwd_jit is None:
             self._fwd_jit = jax.jit(self._forward_raw)
-        return self._fwd_jit(jnp.asarray(x, float), jnp.asarray(s_nodes, float), jnp.asarray(s_edges), self._omega,
-                             self._leg)
+        return self._fwd_jit(jnp.asarray(x, float), jnp.asarray(s_nodes, float), jnp.asarray(s_edges),
+                             self._omega[bands], self._leg[bands])
 
-    def jacobian(self, x, s_nodes, s_edges):
+    def jacobian(self, x, s_nodes, s_edges, bands=slice(None)):
         """d forward / d x (m x p), in forward mode."""
         if self._jac_jit is None:
             self._jac_jit = jax.jit(jax.jacfwd(self._forward_raw))
-        return self._jac_jit(jnp.asarray(x, float), jnp.asarray(s_nodes, float), jnp.asarray(s_edges), self._omega,
-                             self._leg)
+        return self._jac_jit(jnp.asarray(x, float), jnp.asarray(s_nodes, float), jnp.asarray(s_edges),
+                             self._omega[bands], self._leg[bands])
 
-    def pool_jacobian(self, re_vals, s_pool, tau_bot, s_edges, chunk=32):
+    def pool_jacobian(self, re_vals, s_pool, tau_bot, s_edges, bands=slice(None), chunk=32):
         """``[d y / d r_e(s_pool), d y / d tau_bot]`` (m x (P + 1), physical units) of the profile with knots at every
         ``s_pool`` (ascending from 0 to 1) and the values ``re_vals``, on the layer edges ``s_edges``. The columns are
         computed ``chunk`` at a time: a forward-mode pass carries one tangent solve per column, so its memory grows with
@@ -185,8 +186,8 @@ class RetrievalForward:
         for i in range(0, n, chunk):
             E = np.zeros((chunk, n))                                       # The last chunk is zero-padded
             E[:min(chunk, n - i)] = np.eye(n)[i:i + chunk]
-            cols.append(np.asarray(self._pool_jit(z, jnp.asarray(E), jnp.asarray(s_pool, float), s_edges, self._omega,
-                                                  self._leg))[:n - i])
+            cols.append(np.asarray(self._pool_jit(z, jnp.asarray(E), jnp.asarray(s_pool, float), s_edges,
+                                                  self._omega[bands], self._leg[bands]))[:n - i])
         return np.concatenate(cols).T
 
 
