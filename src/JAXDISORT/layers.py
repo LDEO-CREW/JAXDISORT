@@ -22,11 +22,10 @@ def depth_resolution_edges(s_knots, tau_bot, n_layers):
         raise ValueError("fewer layers than knot intervals")
     u = np.log(RES_A + RES_B * tau_bot * s_knots)
     share = n_layers * np.diff(u) / (u[-1] - u[0])
-    n = np.maximum(1, np.floor(share).astype(int))
-    while n.sum() < n_layers:                                  # Largest remainders first
-        n[np.argmax(share - n)] += 1
-    while n.sum() > n_layers:
-        n[np.argmax(np.where(n > 1, n - share, -np.inf))] -= 1
+    n = np.ones(share.size, int)
+    while n.sum() < n_layers:                       # To the interval furthest below its share, the upper of equals
+        short = share - n
+        n[np.argmax(short > short.max() - 1e-6)] += 1
     inner = [(np.exp(np.linspace(u[i], u[i + 1], m + 1)[1:-1]) - RES_A) / (RES_B * tau_bot) for i, m in enumerate(n)]
     return np.concatenate([np.r_[s_knots[i], inner[i]] for i in range(n.size)] + [s_knots[-1:]])
 

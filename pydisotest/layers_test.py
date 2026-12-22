@@ -39,6 +39,21 @@ def test_edges():
     assert h.size == 2 * e.size - 1 and np.all(np.isin(e, h))
 
 
+def test_edges_tied_shares():
+    """Intervals that span equally many resolution widths are due equal shares: the odd layer goes to the upper one,
+    whatever the rounding of the knots."""
+    tau_bot = 20.0
+    u = np.linspace(*np.log(layers.RES_A + layers.RES_B * tau_bot * np.array([0.0, 1.0])), 4)
+    knots = (np.exp(u) - layers.RES_A) / (layers.RES_B * tau_bot)                              # Three equal intervals
+    knots[[0, -1]] = 0.0, 1.0
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        noisy = knots * (1 + 1e-10 * rng.standard_normal(4) * [0, 1, 1, 0])
+        for n, counts in ((8, [3, 3, 2]), (16, [6, 5, 5])):
+            edges = layers.depth_resolution_edges(noisy, tau_bot, n)
+            np.testing.assert_array_equal(np.diff(np.searchsorted(edges, noisy)), counts)
+
+
 def test_constant_profile(table):
     """A homogeneous cloud is one layer, however many it is split into."""
     x = np.log([8.0, 8.0, 8.0, 12.0])                                    # r_e 8 um everywhere, tau 12

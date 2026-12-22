@@ -38,6 +38,8 @@ converged layering L′ errs by c_{N,M}(L) (plus e_N(L′)) instead of e_M(L). N
 
 ## 2. The layering error is second order
 
+In outline; appendix A has the proof, uniform in the stream count, and its numerical check.
+
 Let K_N(τ) be the Fréchet derivative of F_N at q (the weighting functions; one row per measurement) and δq = q_L − q.
 Then
 
@@ -55,7 +57,7 @@ first-order term sees only the variation of K_N within a layer. With s = τ − 
 
 The quadratic remainder is of higher order: the transport Green's function between depths τ and τ′ integrates
 e^{−|τ−τ′|/μ}/μ over directions, a logarithmically singular kernel (E_1) on the diagonal; with δq of amplitude O(h)
-and zero mean per layer, its self-interaction within a layer is O(h⁴), O(h³) in total. The single-scattering part
+and zero mean per layer, its self-interaction within a layer is O(h⁴), O(h³) in total (up to ln(1/h), appendix A.5). The single-scattering part
 enters at second order only through δτ′ = ∫ δ(ωχ_N), whose amplitude is O(h²). The kernel's own singularity at the
 cloud top, K′ ~ ln(1/τ) from grazing directions, makes the first layer's term O(h³ ln h), which is also subleading.
 
@@ -117,8 +119,8 @@ for cross-sections piecewise Hölder-η (their Theorem 4.12). Three points bear 
    for fixed h as |μ| → 0 (their Lemma 4.8), so "the angular discretisation cannot be indefinitely refined if the
    spatial discretisation is kept fixed". Layer-analytic discrete ordinates (DISORT; Stamnes et al. 1988) integrate
    the streaming exactly within each homogeneous layer; of their spatial error only the coefficient approximation
-   (σ − P_h σ, the h^η term) remains, which is our layering error. We have no proof, but the mechanism that couples h
-   and N in their bound is absent here.
+   (σ − P_h σ, the h^η term) remains, which is our layering error. With layer averages of a Lipschitz q it is second
+   order with a constant independent of N (appendix A.5): the mechanism that couples h and N in their bound is absent.
 3. A bound that is a sum of an angular and a spatial term does not make the errors themselves separable: the
    coupling c_{N,M} can be as large as either term and still respect such a bound. Section 3's expansion is what
    makes it small: it is the stream error of K′ projected on the layering perturbation, a product of two small
@@ -154,8 +156,8 @@ intensities; libRadtran defaults to 16; Nakajima and Tanaka (1988) aimed at 1 % 
 look-up tables use 64 with δ-fit truncation and exact single scattering (Platnick et al. 2017); Korkin et al. (2012)
 found TMS reflected-radiance errors for a water cloud of 0.44/0.36/0.26/0.27 % at 16/32/64/128 streams (τ = 1),
 flattening near the glory and cloudbow; benchmarks run 360–720 (Kokhanovsky et al. 2010; Emde et al. 2015). Lin et
-al. (2018) tested δ-M+ only without the single-scattering correction. Our 64 streams err 0.24 % (median) against 256,
-as Korkin et al.'s TMS at 64.
+al. (2018) tested δ-M+ only without the single-scattering correction. Our 64 streams err 0.07 % (rms, median
+profile), as Korkin et al.'s TMS at 64 for τ = 10 (0.067 %).
 
 ## 5. Choosing the layering cheaply
 
@@ -283,21 +285,305 @@ on ×2), at ε = 0.1:
   limit), and scanned one by one they raise production's picking cost from 168 to 276 64-stream layers (retrieval
   states, median).
 
-## 7. Open
+## 7. The layering error of the Jacobian
 
-- A proof of section 2's order and of the coupling constant's size for layer-analytic discrete ordinates, in the
-  framework of Graham et al. (2020): the coefficient-approximation term with layer averages and smooth q.
-- Whether per-layer error indicators (where to split) agree across stream counts.
-- The layering error of the Jacobian at low streams: the full first-order check at each answer covers it, but its
-  coupling has not been measured.
+Between knots the Jacobian's layering error is second order too, and separates from the stream error for the same
+reason (appendix A.7), except for an erratic first-order remainder from the kinks of the linearly interpolated optics
+table. At the 12 test answers (`layering_proof/jacobian_coupling.py`; in noise units per posterior σ,
+‖S_ε^(−1/2) δK Ŝ^(1/2)‖, where the Jacobian itself has 1.4–2.1):
+
+| median (largest) | 64 streams alone | corrected forward |
+|---|---|---|
+| error of the Jacobian | 0.084 (0.48) | 0.015 (0.054) |
+| relative change of a posterior σ | 3.9 % (22 %) | 0.6 % (1.8 %) |
+| change of the DOFS | 0.006 (0.076) | 0.001 (0.010) |
+| bias through the residual, posterior σ | 0.019 (0.14) | 0.004 (0.057) |
+
+- The coupling of 16 to 64 streams is a median 0.10 of the 64-stream Jacobian's layering error (0.02–0.30), as for the
+  reflectances at the same states (0.09; 0.03–0.52). So the correction that was designed for the reflectances
+  serves the Jacobian equally well.
+- The largest bias is at profile 49, whose fit is poor (χ² 39): it scales with the residual. The full first-order
+  check at each answer (`layering_shift`) already contains it, and all 125 answers pass.
+- The remainder from the table's kinks is within these numbers, so neither a finer table nor more Gauss points is
+  needed at ε = 0.1.
+
+## Appendix A. Why the layering error is second order, at every stream count
+
+**What is shown.** For a profile q(τ) that is Lipschitz between its knots, with every knot a layer edge and h the thickest
+layer's optical thickness:
+
+1. (A.2) at a fixed stream count N, e_N(L) = O(h²), and the next term is O(h⁴) where q is smooth;
+2. (A.4–A.5) the constant of the h² bound does **not** grow with N, although the solver's matrices do;
+3. (A.6) the coupling c_{N,M}(L) is h² times the stream error of the weighting functions' depth derivative;
+4. (A.7) all of this holds for the Jacobian too.
+
+**The idea in three sentences.** Each layer carries the *average* of q, so the perturbation δq = q_L − q that layering
+makes integrates to zero over every layer. A perturbation of size O(h) with zero mean is invisible to anything that is
+constant over the layer; the reflectances see it only through how much their weighting functions *change* across the
+layer, another factor O(h). That gives O(h)·O(h) = O(h²), and the only work is to show that the weighting functions
+change tamely enough, even along grazing directions, where 1/μ is large.
+
+### A.1 The problem as one linear system
+
+Take one Fourier mode; the reflectance is a finite sum of modes. The streams are μ_i with double-Gauss weights w_i > 0
+(Σ w_i = 1 over each half-range). In the *unscaled* optical depth τ (downward; μ > 0 is upward), discrete ordinates with
+δ-M solve
+
+  μ_i dI_i/dτ = σ I_i − ½ Σ_j w_j p_ij I_j − (I_0/4π) p_i0 D,   μ_0 dD/dτ = −σ D,  D(0) = 1,      (A1)
+
+with extinction σ = 1 − ωχ_N, scattering kernel p_ij = Σ_{ℓ<N} (2ℓ+1)(ωχ_ℓ − ωχ_N) Λ_ℓ(μ_i)Λ_ℓ(μ_j) (Λ the normalized
+associated Legendre functions; p_i0 has −μ_0 for μ_j) and D the direct beam. Two devices make everything linear:
+
+- *The beam is a stream.* Its attenuation exp(−∫σ/μ_0) is nonlinear in q, but D itself solves a linear equation.
+- *The views are streams of weight zero.* The intensity at a view μ_v obeys (A1) with μ_i = μ_v and scatters into no
+  other stream. That is integration of the source function. The TMS term is one more such stream, whose source is
+  (I_0/4π)[(ωP)(Θ_v) − p_v0] D, with P the full phase function.
+
+So y = (I_1 … I_N, D, views, TMS) solves the linear two-point problem
+
+  y′ = A(q(τ)) y,  B_0 y(0) + B_1 y(τ_b) = c,                                                        (A2)
+
+and **A is affine in q** = (ω, ωχ_1, ωχ_2, …). This is why the layer averages must be those of ω and ωχ_ℓ, not of χ_ℓ: the
+average of A over a layer is then A at the average of q. The layered solver solves y_L′ = A(q_L) y_L with q_L the layer
+averages, and it solves it exactly (eigen-decomposition in each layer). Layering is the only error.
+
+### A.2 Fixed stream count
+
+Let G(τ, s) be the Green's matrix of (A2): z′ = A z + g with homogeneous boundary conditions has the solution
+z(τ) = ∫_0^{τ_b} G(τ, s) g(s) ds. It exists because the problem has a unique solution. G is smooth in s except at s = τ,
+where it jumps by the identity. Write δA = A(q_L) − A(q) and z = y_L − y. Subtracting the two equations,
+z′ = A z + δA y_L, so
+
+  z(τ) = ∫ G(τ, s) δA(s) y(s) ds + ∫ G(τ, s) δA(s) z(s) ds.                                          (A3)
+
+*Step 1: two facts about δA.* Its mean over each layer is zero. Its size is ‖δA‖ ≤ (h/2)‖A′‖: a Lipschitz function
+differs from its average over an interval of length h by at most (h/2) times its slope.
+
+*Step 2: the zero-mean rule.* For any φ, on a layer I of thickness h with midpoint m,
+
+  ∫_I φ δA ds = ∫_I (φ(s) − φ(m)) δA(s) ds,  so  |∫_I φ δA| ≤ (h/2)‖φ′‖ · (h/2)‖A′‖ · h = O(h³).
+
+One factor h is the size of δA, one is the change of φ over the layer, one is the layer's length. Over the ~1/h layers
+the total is O(h²).
+
+*Step 3: a crude bound.* From (A3), ‖z‖ ≤ γ‖δA‖(‖y‖ + ‖z‖) with γ = max_τ ∫‖G(τ, s)‖ ds. Once γ‖δA‖ ≤ ½, ‖z‖ = O(h).
+
+*Step 4: the sharp bound.* The first integral of (A3) is O(h²) by step 2 with φ = G(τ, ·) y. The one layer that contains
+s = τ, where G jumps, gives at most h · O(h) = O(h²) by itself. The second integral is ≤ γ · O(h) · ‖z‖ = O(h²) by step 3.
+So ‖z‖ = O(h²) at every depth.
+
+*Step 5: the leading term.* At the top, τ = 0 is an edge and G(0, ·) has no jump inside a layer. With step 4, the second
+integral is now O(h) · O(h²) = O(h³), so
+
+  e_N(L) = ∫ K_N(s) · δq(s) ds + O(h³),  K_N(s) · δq := [G(0, s) A_lin(δq) y(s)]_view.                 (A4)
+
+(A_lin is the linear part of A.) This identifies K_N as the weighting function, the derivative of the reflectance with
+respect to q(s). With x = s − m and q smooth, δq = −q′x + q″(h²/24 − x²/2) + O(h³) and K_N = K_N(m) + K_N′x + …, so
+
+  ∫_I K_N · δq ds = −K_N′ · q′ ∫ x² dx + O(h⁵) = −(h³/12) K_N′ · q′ + O(h⁵),                          (A5)
+
+the result of section 2. The K_N(m) term vanishes by the zero mean; the cubic products vanish or are O(h⁵) by symmetry.
+
+*Step 6: the next order.* In the second integral of (A3), z varies within a layer by ∫_m^s δA y ≈ −A′y(m) x²/2, which is
+even in x, while δA ≈ −A′x is odd: their product integrates to zero at leading order. The remainder is therefore O(h⁴)
+where q is smooth, which is why the error falls by so nearly 4 per halving and why the Richardson factor 4/3 works.
+
+*Remark (a known result in disguise).* Replacing A by its average on each step and taking the exponential is the
+first term of the Magnus expansion; the first neglected term, ½∫∫[A(s), A(s′)], is O(h³) per step. The layered solver is
+the second-order Magnus integrator for (A2) (Blanes et al. 2009).
+
+### A.3 Why that is not enough
+
+The constants of A.2 contain ‖A‖ ~ 1/μ_min. With 64 streams μ_min = 0.0014, so the argument is only valid for layers
+thinner than about 0.001, while the retrieval uses layers of 0.07 to 22. Second order is observed at those thick layers,
+and with the same constant at 16 and 64 streams, so the true reason must not involve μ_min. It is this: a grazing stream
+does see each layer separately, but it carries little weight (w_i ~ μ_i), and the total effect of all of them is a
+*logarithm*, not a power, of h.
+
+### A.4 Three tools
+
+Write u for the diffuse field and use the integral form of (A1). For a source g, let 𝒯g be the field it emits without
+scattering, e.g. for a downward stream
+
+  (𝒯g)_i(τ) = ∫_0^τ exp(−(t(τ) − t(s))/|μ_i|) g_i(s) ds/|μ_i|,  t(τ) = ∫_0^τ σ,
+
+including reflection by the surface, and let (𝓜u)_i = ½Σ_j w_j p_ij u_j be the scattering source. Then u = 𝒯(𝓜u + Q), with Q
+the beam's source. C stands for constants independent of N and h.
+
+*Assumptions.* (H1) q is Lipschitz between knots. (H2) |p_ij| and |∂p_ij/∂τ| are at most P for every N: true once N
+resolves the phase function, whose forward peak is then the bound, and before that because δ-M removes the peak.
+(H3) Stability: the solution operator (1 − 𝒯𝓜)^(−1) is bounded in the maximum norm, uniformly in N. *H3 is assumed, not
+proved.* For ω < 1 and a non-negative kernel it is immediate, because Σ_j ½w_j p_ij ≤ ω − ωχ_N < σ makes 𝒯𝓜 a contraction; at
+ω = 1 escape through the boundaries does the same for a finite slab; for δ-M kernels with negative lobes it is what one
+observes. For N → ∞, collectively compact operator theory (Anselone 1971) is the natural route to a proof. Also σ ≥ σ_min > 0, since the truncated fraction ωχ_N is at most about 0.4.
+
+**Tool 1 (sums over streams behave like integrals).** For f ≥ 0 non-increasing on (0, 1],
+
+  Σ_k w_k f(μ_k) ≤ 4.9 ∫_0^1 f(μ) dμ  for every N.
+
+*Proof.* Order the nodes upward and let W_k = w_1 + … + w_k. The Chebyshev–Markov–Stieltjes inequality of Gauss quadrature
+(Szegő 1975, section 3.41; Jawecki 2022) says W_{k−1} ≤ μ_k ≤ W_k. For k ≥ 2, f(μ_k) is at most f anywhere on the interval [W_{k−2}, W_{k−1}] to its left, whose
+length is w_{k−1}; since w_k ≤ 2.33 w_{k−1}, w_k f(μ_k) ≤ 2.33 ∫ f over that interval, and these intervals do not overlap.
+For k = 1, w_1 ≤ 2.57 μ_1 gives w_1 f(μ_1) ≤ 2.57 ∫_0^{μ_1} f. Add the two. (The two ratios were computed for every rule
+from 1 to 512 nodes per half-range, `layering_proof/quad.py`; their maxima are the large-N limits.) ∎
+
+Two consequences are used, both from ∫_0^1 min(1, h/μ) dμ = h(1 + ln(1/h)):
+
+  Σ_i w_i min(1, h/|μ_i|) ≤ C h(1 + ln(1/h)),   Σ_i w_i e^(−x/|μ_i|)/|μ_i| ≤ C(1 + ln⁺(1/x)).          (A6)
+
+(The second because e^(−x/μ)/μ ≤ min(1/x, 1/μ). In words: the 1/μ singularity costs a logarithm once it is weighted.)
+
+**Tool 2 (the field's slope is integrable).** Let v(τ) = Σ_i w_i |u_i′(τ)|. Then, uniformly in N,
+
+  v(τ) ≤ C(1 + |ln τ| + |ln(τ_b − τ)|),  so  ∫_0^{τ_b} v dτ ≤ C.  Also |u_i′| ≤ C/|μ_i|.                 (A7)
+
+*Proof.* Let S = 𝓜u + Q be the source; H3 bounds u and S. Integrating 𝒯S by parts, for a downward stream,
+
+  u_i′(τ) = (σ(τ)/|μ_i|) [ e^(−t(τ)/|μ_i|)(S_i/σ)(0) + ∫_0^τ e^(−(t(τ)−t(s))/|μ_i|) (S_i/σ)′(s) ds ].        (A8)
+
+The bound |u_i′| ≤ C/|μ_i| is immediate from u_i′ = (S_i − σu_i)/|μ_i|. The first term of (A8) is the kink that light
+entering a scattering medium makes at its boundary; by (A6) it contributes C(1 + |ln τ|) to v. In the second,
+S′ = 𝓜′u + Q′ + 𝓜u′. The first two are bounded, and their contribution too. The third contains u′ again. Split its integral at
+distance ε from τ:
+ - *near* (|τ − s| < ε): it is at most P ∫ C(1 + ln⁺(1/|τ−s|)) v(s) ds. With V = sup v(τ)/(1 + |ln τ| + |ln(τ_b−τ)|) this is
+   ≤ η(ε) V with η(ε) → 0 as ε → 0, because a product of logarithms integrates to nothing over a vanishing interval;
+ - *far*: integrate by parts to move the derivative from u onto the kernel, which at distance ≥ ε has slope at most
+   max_μ e^(−cε/μ)/μ² = C(ε). The result is bounded by C(ε)·max|u|.
+
+So V ≤ C + η(ε)V + C(ε). Choose ε with η(ε) ≤ ½: V ≤ 2(C + C(ε)), which involves no N. ∎
+
+**Tool 3 (free streaming averages out a zero-mean source).** If g_i has zero mean over every layer and |g_i| ≤ a, then
+|(𝒯g)_i(τ)| ≤ C a min(1, h/|μ_i|).
+
+*Proof.* The bound C a holds because the kernel integrates to at most 1/σ_min. For the other, the layer containing τ
+contributes at most a h/|μ_i|. In every other layer subtract the kernel's midpoint value, as in A.2, step 2: the layer
+contributes at most a h times the kernel's change across it. The kernel is monotone in s, so its changes add up to at
+most its maximum, 1/|μ_i|. ∎
+
+In words: streams with μ ≫ h cross many layers per mean free path and average the perturbation away; streams with
+μ < h do not, but they carry only a weight ~ h.
+
+### A.5 Second order, uniformly in N
+
+**Theorem.** Under H1–H3 there are h_0 and C, independent of N, such that for h ≤ h_0
+
+  e_N(L) = −Σ_j ∫_{I_j} Π_j(s) · K_N′(s) ds + R_N,  |R_N| ≤ C h³(1 + ln(1/h)),  |e_N(L)| ≤ C h²,             (A9)
+
+where Π_j(s) = ∫_{τ_{j−1}}^s δq is the running integral of the perturbation. For q linear in a layer Π_j = ½q′(h_j²/4 − x²),
+with mean q′h_j²/12: (A9) is (A5) without assuming that K_N″ exists, which fails at the cloud top.
+
+*Proof.* Let ψ be the adjoint field of the measurement, the field a beam along the view direction would make
+(reciprocity). It solves an equation of the same type as u, so Tool 2 holds for it. Let δ𝓛u denote the change of the
+right-hand side of (A1) by δq: (δ𝓛u)_i = ½Σ_j w_j δp_ij u_j − δσ u_i + (beam terms). With z = u_L − u, exactly,
+
+  e_N(L) = ∫ Σ_i w_i ψ_i (δ𝓛u)_i ds + ∫ Σ_i w_i ψ_i (δ𝓛z)_i ds.                                         (A10)
+
+*(a) The first integral* is ∫K_N · δq. Π_j vanishes at both ends of its layer (zero mean!), so integrating by parts leaves
+no boundary term and gives the first term of (A9). K_N is a weighted sum of products ψ_i u_j (and ψ_i u_i), so by Tool 2
+
+  ∫|K_N′| ds ≤ C(max|ψ| ∫v_u ds + max|u| ∫v_ψ ds) ≤ C,
+
+and |Π_j| ≤ h²·max|q′|/2. Hence this term is ≤ C h². **This is where N drops out.**
+
+*(b) The size of z.* Use the norm ‖g‖₁ = Σ_i w_i max_τ |g_i(τ)|. In it 𝒯 is bounded, 𝓜 maps it into the maximum norm, and
+(1 − 𝒯𝓜)^(−1) = 1 + 𝒯(1 − 𝓜𝒯)^(−1)𝓜 is bounded by H3. From z = (1 − 𝒯𝓜)^(−1)𝒯(δ𝓛u + δ𝓛z):
+ - Split u in each layer into its mean ū and the rest. δ𝓛ū has zero mean and size O(h), so Tool 3 and (A6) give
+   ‖𝒯δ𝓛ū‖₁ ≤ C h · h(1 + ln(1/h)).
+ - The rest is at most h·max|u_i′| ≤ C h/|μ_i|, and at most C, so C min(1, h/|μ_i|). Times δ𝓛 = O(h), again
+   C h · h(1 + ln(1/h)) by (A6).
+ - ‖𝒯δ𝓛z‖₁ ≤ C h‖z‖₁, which moves to the left-hand side once C h ≤ ½. That fixes h_0.
+
+So ‖z‖₁ ≤ C h²(1 + ln(1/h)).
+
+*(c) The second integral of (A10)* is at most max|ψ| · C h · ‖z‖₁ · τ_b ≤ C h³(1 + ln(1/h)). ∎
+
+*The two-point average.* The code averages q over 2 Gauss points. That average errs by h⁴q⁗/4320 where q is smooth, below
+everything above. With one point, the midpoint, the average errs by h²q″/24: also second order, and an error of the
+same size as (A5). That is why the midpoint rule needed 1.3–2 times the layers and a third point gained nothing.
+
+### A.6 The coupling
+
+Subtract (A9) at N and M: the Π_j are the same, since the layering does not know the streams. So
+
+  c_{N,M}(L) = −Σ_j ∫ Π_j · (K_N′ − K_M′) ds + O(h³ ln(1/h)),  |c_{N,M}(L)| ≤ C h² ∫|K_N′ − K_M′| ds + O(h³ ln(1/h)).
+
+- Both e_M and c_{N,M} are h² times a constant, so ρ_{N,M} is flat in L: section 3's observation.
+- The constant is the stream error of K′. It is small because a low stream count that gets the angular distribution of
+  the weighting functions right gets their depth slope right too; it is larger than the stream error of the reflectance
+  because K′ is largest at the cloud top, where grazing streams dominate.
+- *Not proved:* the rate at which ∫|K_N′ − K_M′| falls with N. Measured, ρ halves per doubling of N (section 3).
+
+### A.7 The Jacobian
+
+Work in normalized depth s = τ/τ_bot, where the layer edges are fixed, and let x be one retrieval parameter. The pair
+(y, ∂y/∂x) solves
+
+  d/ds [y; ∂_x y] = [ B, 0; ∂_x B, B ] [y; ∂_x y],  B(s; x) = τ_bot A(q(s; x)),
+
+again a linear two-point problem, now with coefficients affine in (q, ∂_x q). Averaging over a fixed layer commutes with
+∂_x, so the layered model's derivative solves the same system with *its* coefficients replaced by layer averages: δB and
+∂_x δB both have zero mean. The arguments of A.2 and A.5 carry over, with one difference.
+
+*The difference: ∂_x q jumps.* The optics table is interpolated linearly in r_e, so q has a kink, and ∂q/∂r_e a jump J,
+wherever the profile crosses a node of the table. q stays Lipschitz (H1); ∂_x q does not. In a layer with a jump,
+∂_x δq is of size J instead of O(h). What follows depends on how the averages are taken:
+
+- *Exact averages:* the mean over the layer is still zero, so by step 2 of A.2 the layer contributes at most
+  (h/2)|K_N′| · J · h. The jumps add up to the total variation of ∂_x q, whatever the table's spacing, so
+
+    ∂_x e_N(L) = O(h²) uniformly in N,  and  ∂_x c_{N,M}(L) = h² × (the stream error of ∂_x K′).
+
+- *Two Gauss points* cannot average a jump: depending on where it falls between them, the average is off by up to
+  0.29 J. The mean is then not zero, and the layer contributes up to 0.29 J h |K_N|: **first order**, with a sign that
+  changes from layer to layer and from layering to layering. The reflectances escape this, because averaging a kink
+  errs by only O(h J).
+
+So the Jacobian's layering error is second order down to an erratic first-order remainder set by the table (A.8). The
+corrected forward G is a sum of such solutions: its Jacobian errs by ∂_x c_{16,64}(L) + ∂_x e_16(4L) and that remainder.
+
+### A.8 Checks
+
+`layering_proof/remainder.py` computes both sides of (A9) on profile 105's answer: e_N(L) directly, and its first-order
+term as the directional derivative of the reflectances along q_L − q, on a mesh of 512–1024 layers (RMS over the 32
+views, relative; 16 Fourier modes).
+
+| 3.7 µm | error, L = 4 → 64 | remainder R_N, L = 4 → 64 | R_N falls per halving |
+|---|---|---|---|
+| 4 streams | 4.9e-3 → 1.9e-5 | 1.4e-5 → 7.9e-10 | 7.0, 11, 15, 16 |
+| 16 streams | 4.9e-3 → 1.9e-5 | 9.4e-6 → 4.9e-9 | 4.8, 6.8, 7.7, 7.9 |
+| 64 streams | 4.9e-3 → 1.9e-5 | 9.4e-6 → 4.8e-9 | 4.7, 6.8, 7.7, 7.9 |
+
+- The first-order term is the layering error: the remainder is 0.3 % of it at 4 layers and 0.03 % at 64. It falls by 3.8 to
+  4.06 per halving at every stream count.
+- The remainder shows both regimes. With 4 streams the most grazing one has μ = 0.21, the finest layers are thinner than
+  that, and R_N falls 16-fold per halving: the h⁴ of A.2. With 16 or 64 streams some streams are always more grazing than a
+  layer is thick, and it falls 8-fold: the h³ of the theorem. Its size at 16 and 64 streams is the same to 2 %, as a
+  constant independent of N requires.
+- At 0.55 µm the same holds, with remainders 0.1 % of the error or less.
+- The Jacobian (`layering_proof/order1.py`; 2.26 µm, 16 streams, each layering halved four times from the answer's own
+  8 or 12 layers; the factor by which the change falls per halving):
+
+  | Profile | reflectance, 2 points | Jacobian, 2 points | Jacobian, 64 points |
+  |---|---|---|---|
+  | 93 | 3.5, 4.6, 4.0 | 1.7, 0.9, 2.4 | 4.2, 4.1, 1.9 |
+  | 102 | 3.6, 3.5, 3.8 | 1.4, 1.6, 1.5 | 3.5, 4.2, 3.9 |
+  | 105 | 4.0, 3.9, 4.0 | 4.7, 1.4, 2.9 | 3.9, 4.0, 3.8 |
+
+  With 64 Gauss points, which nearly average the jumps, the second order is back.
 
 ## References
 
+- Anselone, P. M. (1971). Collectively Compact Operator Approximation Theory and Applications to Integral Equations.
+  Prentice-Hall.
+- Blanes, S., F. Casas, J. A. Oteo, and J. Ros (2009). The Magnus expansion and some of its applications. Phys. Rep. 470,
+  151–238.
 - DeVore, R. A., and L. R. Scott (1984). Error bounds for Gaussian quadrature and weighted-L1 polynomial approximation.
   SIAM J. Numer. Anal. 21, 400–412.
 - Emde, C., et al. (2015). IPRT polarized radiative transfer model intercomparison project – phase A. JQSRT 164, 8–36.
 - Graham, I. G., M. J. Parkinson, and R. Scheichl (2020). Full error analysis and uncertainty quantification for the
   heterogeneous transport equation in slab geometry. arXiv:1903.11838 (version of 15 January 2020).
+- Jawecki, T. (2022). A review of the Separation Theorem of Chebyshev–Markov–Stieltjes for polynomial and some rational
+  Krylov subspaces. arXiv:2205.01535.
 - Kokhanovsky, A. A., et al. (2010). Benchmark results in vector atmospheric radiative transfer. JQSRT 111, 1931–1946.
 - Korkin, S. V., A. I. Lyapustin, and V. V. Rozanov (2012). Modifications of discrete ordinate method for computations
   with high scattering anisotropy: comparative analysis. JQSRT, doi:10.1016/j.jqsrt.2012.07.022.
@@ -312,5 +598,6 @@ on ×2), at ε = 0.1:
 - Stamnes, K., S.-C. Tsay, W. Wiscombe, and K. Jayaweera (1988). Numerically stable algorithm for discrete-ordinate-
   method radiative transfer in multiple scattering and emitting layered media. Appl. Opt. 27, 2502–2509.
 - Sykes, J. B. (1951). Approximate integration of the equation of transfer. MNRAS 111, 377–386.
+- Szegő, G. (1975). Orthogonal Polynomials, 4th ed. AMS Colloquium Publications 23.
 - Wiscombe, W. J. (1977). The delta-M method: rapid yet accurate radiative flux calculations for strongly asymmetric
   phase functions. J. Atmos. Sci. 34, 1408–1422.

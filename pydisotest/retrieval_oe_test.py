@@ -1,4 +1,6 @@
 import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -94,6 +96,27 @@ def test_forward_against_PythonicDISORT(table):
                                     0.0, NQUAD, f_arr=leg[:, NQUAD], NT_cor=True, BDRF=[0.06], interpolate_mu=True,
                                     NFourier=NQUAD // 2)[-1]
         np.testing.assert_allclose(y[b], [np.pi / mu0 * float(u(m, 0.0, p)) for m, p in zip(mu, phi)], rtol=1e-10)
+
+
+def test_batched_forward(fwd, monkeypatch):
+    """The campaign's forward, called by several threads at once on different grids and layerings, against the plain
+    one: units grouped across profiles, groups larger than a call, padded calls."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import retrieval_campaign as rc
+    monkeypatch.setattr(rc, "CALL_LAYERS", 40)
+    batched = rc.BatchedForward(fwd)
+    def check(case):
+        n_nodes, n_layers, scale = case
+        s = np.linspace(0.0, 1.0, n_nodes + 1)
+        x, edges = truth_state(s[:-1]) + scale, layers.depth_resolution_edges(s, TAU_BOT, n_layers)
+        re_vals, tau_bot = np.exp(x[:-1]), np.exp(x[-1])
+        for name, args in (("forward", (x, s[:-1], edges)), ("jacobian", (x, s[:-1], edges)),
+                           ("pool_jacobian", (re_vals, s, tau_bot, edges))):
+            want = np.asarray(getattr(fwd, name)(*args))
+            np.testing.assert_allclose(getattr(batched, name)(*args), want, rtol=1e-9, atol=1e-12, err_msg=name)
+    cases = [(1, 8, 0.0), (1, 8, 0.01), (4, 8, -0.01), (4, 12, 0.0)]
+    with ThreadPoolExecutor(len(cases)) as pool:
+        list(pool.map(check, cases))
 
 
 def test_priors(clim):

@@ -69,7 +69,8 @@ reflectance (`noise_model.band_calibrated`).
     most 0.59 (below). The MODIS Collection 6 cloud tables use 64 streams too; benchmark calculations use 360–720
     (`LAYERING_AND_STREAMS.md`, section 4).
   - Against the truths (OSSE discipline), over the 125 profiles at the 32 views: a median 2.2 noise units (at most
-    3.7), 0.24 % in radiance (at most 0.62 %), each measurement within 0.82 of its independent noise. It is largest in
+    3.7), 0.07 % rms in radiance (a profile's worst point: a median 0.24 %, at most 0.62 %), each measurement within
+    0.82 of its independent noise. It is largest in
     thin clouds, the non-absorbing bands and at scattering angles of 160–175°: multiple scattering near backscatter,
     which TMS does not correct.
   - Linearized, it biases the 12 test answers by a median 0.26 posterior σ (at most 0.59; 0.18 and 0.37 with 8 of the
@@ -89,7 +90,8 @@ reflectance (`noise_model.band_calibrated`).
 - **Layering** (`layers`, `retrieval_oe.choose_layering`). The profile is continuous and DO needs homogeneous layers.
   - Every knot (node and base) is a layer edge. Between knots, edges lie at equal steps of ln(0.35 + 0.55τ), so each
     layer spans the same share of a depth-resolution width (Node selection), and each knot interval gets at least one
-    layer. One layer count meeting ε = 0.1 on 110 retrieval states was 48 this way, against 65 with edges at
+    layer. Of intervals due equal shares, which the candidates' even spacing makes common, the upper gets the odd layer.
+    One layer count meeting ε = 0.1 on 110 retrieval states was 48 this way, against 65 with edges at
     τ_bot·u².
   - A layer carries the averages of ω and ωχ_ℓ over 2 Gauss points. The midpoint alone needed 1.3–2× the layers; 3
     points gained nothing.
@@ -302,8 +304,8 @@ the measurement does not reject it, and fewer zigzags.
   256, on 4 layers (`generate_osse_radiances.py`). They are computed once.
   - The truths do not share the retrieval's stream count, or the OSSE would hide its largest forward-model error.
   - Their own errors are negligible against the retrieval's 64-stream error (a median 2.2 noise units): composing the
-    stream correction at the start layering errs by at most 0.02 noise units (computed directly at 256 streams and the
-    converged layering on four profiles, τ_bot 1.5–36.5), its resolved part on 4 layers by at most 0.0003.
+    stream correction at the start layering errs by at most 0.0012 noise units (computed directly at 256 streams and the
+    converged layering on three profiles; `PORT_NOTES.md` on a fourth), its resolved part on 4 layers by at most 0.0003.
 - **Signature gating.** A cache records the fingerprint of everything that defines what its radiances mean
   (`osse_config.signature`), and a run refuses a cache made under another. How accurately they were computed is an
   accuracy tag, not part of the fingerprint.
@@ -313,12 +315,32 @@ the measurement does not reject it, and fewer zigzags.
   another configuration is recomputed. Each LM run checkpoints every iteration; an interrupted and resumed run equals an
   uninterrupted one bit for bit.
 
+## Campaigns
+
+`scripts/retrieval_campaign.py` retrieves many profiles in one run; by default the 125 of VOCALS-REx.
+
+- **The forward is batched, not the optimizer.** Each profile runs the retrieval unchanged in a thread. Its forward
+  evaluations (reflectances, Jacobians, pool Jacobian) join those of the other profiles in batched calls. Profiles
+  therefore keep their own node counts, layer counts, damping and stopping; an LM batched over pixels would pad or group
+  them and iterate as long as the slowest.
+- **The unit of work is one band of one profile**: its reflectances, or three columns of its Jacobian (those of the
+  two-point state; larger Jacobians, the pool's included, are several units). Bands are independent, so nothing is lost by
+  splitting, and profiles and bands mix freely.
+- **A call's shape depends on the layer count only.** The knots are padded to 24 below the base, where no layer reaches,
+  so units on different grids share a call, and a campaign compiles about a dozen functions.
+- **A call holds a fixed number of layers in all** (576 on a GPU: 72 units on 8 layers, 24 on 24), which bounds its
+  memory and time whatever the layer count. It takes the waiting units of the layer count with the most of them and does
+  not wait for more; the places left are padded.
+- Without a GPU the same units go one per call to as many threads as there are cores.
+- The answers equal those of one process per profile on CPUs to a median 4e-9 in ln x; the exceptions and the timings are
+  in `PORT_NOTES.md`, *Campaigns*.
+
 ## Open questions
 
 - The information-content methodology: the linearization point, the prior and the mesh are entangled.
 - ℓ: full runs with none and with natural variability, against which to tune the conservative one.
 - Greedy's gain threshold (0.5) and node cap (8) are untuned.
-- An LM batched over many pixels, for operational scale. The forward is ready for `vmap`.
-- The operational S_ε: the stream count judged against an S_ε with the forward-model terms of operations (3D
-  effects, inhomogeneity, gases, calibration) rather than the instrument alone. The test inherits it: forward-model
-  error left out of S_ε fires it (Node selection).
+- The error budget of operations (3D effects, inhomogeneity, gases, calibration), above all how its terms correlate
+  between views: that, more than their size, decides whether the 64-stream error matters (`PORT_NOTES.md`, *Streams,
+  Fourier modes and views*). The insertion test inherits it: forward-model error left out of S_ε fires it (Node
+  selection).
