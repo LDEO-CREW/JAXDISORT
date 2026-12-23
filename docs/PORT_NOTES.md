@@ -143,21 +143,11 @@ radiances by IotS; Jacobians are forward mode with 7 tangents.
   19.4 s (Jacobian) and 5.3 s (fluxes), loading from the persistent compilation cache 0.07 to 0.33 s; a process with one
   function starts in 3 to 5 s and holds 0.6 GB (forward, fluxes) or 1.1 GB (Jacobian). One A100 at batch 128 does the
   work of about 225 cores (forward) or 315 (Jacobian).
-- **What works on CPUs**: pin each process to one hardware thread (`taskset -c`); XLA and OpenBLAS (which runs JAX's
-  LAPACK calls) size their thread pools to the CPU affinity, so the process runs single-threaded. Unpinned processes
-  must at least set `OPENBLAS_NUM_THREADS=1`: OpenBLAS's threads spin on every CPU, and 6 unpinned processes made almost
-  no progress without it. `--xla_cpu_multi_thread_eigen=false` changes nothing measurable.
-- **GPU profile** (2026-12-12; `jax.profiler.trace`, whose CUPTI kernel events carry the JAX name stack unless XLA's
-  CUDA graphs hide it, `XLA_FLAGS=--xla_gpu_enable_command_buffer=`; `cost_analysis()` and `memory_analysis()` of the
-  compiled call). Before the optimizations kept on 2026-12-12:
-  - One column (22 ms) was bound by kernel launches: 3954 kernels and 4905 device copies per call, the GPU busy less
-    than half the time; the 1536-step Legendre recurrence of the NT corrections alone was 3087 kernels and 5 ms.
-  - At batch 256 (240 ms, GPU 94% busy) batched small dense linear algebra dominated: block Thomas's LU and triangular
-    solves on 48 x 48 blocks 38%, cuSOLVER's Jacobi `eigh` on 24 x 24 blocks 23%, layout transposes about 10%. Roofline
-    (XLA's count, which omits the cuSOLVER and cuBLAS calls): 0.55 flop/byte, 0.19 TFLOP/s (2% of the FP64 peak) and
-    345 GB/s (22% of the HBM bandwidth): small-matrix kernels, not compute, bound the throughput.
-  - A Jacobian at batch 64 (20 GB of temporaries) was mostly block Thomas's forward-mode tangents: the elimination
-    factors of every layer, mode and column for each of the 7 tangents.
+- **GPU profile** (`jax.profiler.trace`, whose CUPTI kernel events carry the JAX name stack unless XLA's CUDA graphs
+  hide it, `XLA_FLAGS=--xla_gpu_enable_command_buffer=`; `cost_analysis()` of the compiled call): small-matrix kernels,
+  not compute, bound the throughput. By XLA's count, which omits the cuSOLVER and cuBLAS calls, a batch of 256 ran at
+  0.55 flop/byte, 0.19 TFLOP/s (2% of the FP64 peak) and 345 GB/s (22% of the HBM bandwidth) before the optimizations
+  of 2026-12-12.
 - **Jacobian profile** (2026-12-13; A100 at batch 128 and one CPU core). From forward to Jacobian, on the GPU and on the
   CPU: the eigen step 44 to 259 ms and 76 to 414 ms (on the CPU most of another 266 ms outside the named kernels are
   tangents of its 24 x 24 matrices); block Thomas 48 to 115 ms and 60 to 196 ms; IotS 5 to 57 ms and 12 to 212 ms. Pure
@@ -229,20 +219,5 @@ at full bandwidth. At batch 1 the same launches run with little work each, and t
 ## Part 2 (float32, branch `f32`)
 
 **Deferred** (user, 2026-12-13): of importance, since GPUs with fast double precision are rare and growing rarer, but
-not immediately. The exploration (branch `f32`, its `docs/PORT_NOTES.md`, *Part 2 exploration*; scripts and results
-in `~/ext/f32study`), against Stamnes' DISORT 4.0.99 in single precision (which solves its eigenproblems in double):
-- **Plain float32 fails on the GPU**, by 3% to 33% in the top-of-atmosphere radiances. JAX computes float32 matrix
-  products in TensorFloat-32 on the A100 by default (about 1e-3), and float32 eigenproblems are wrong in every Fourier
-  mode: K^2 spans up to 11 orders of magnitude, and cuSOLVER's float32 Jacobi method errs by 4e-3 in modes >= 1 (QR by
-  15%, LAPACK on the CPU by 6e-6).
-- **What works**: the eigen step in float64 (`jax_explicit_x64_dtypes = "allow"`), everything else in float32, matrix
-  products at `"highest"` precision. Radiances agree with float64 to 3e-6 to 9e-5 (DISORT in single precision: 4e-6 to
-  4e-5); Jacobians to 3e-5 to 3e-4 of each column's largest value. Block Thomas needs neither refinement nor pivoting in
-  float32 (forward errors as LAPACK's `sgbsv`). Re-tuned thresholds: `_RESONANCE_SHIFT` 1e-3, `_FOURIER_ERROR_FLOOR`
-  1e-6.
-- **The float64 study**: the A100 gains 20% to 36% at batches of 32 or more (3% to 10% at batch 1), the float64 eigen
-  step then taking half of the GPU time (pure float32, inaccurate, would gain 53% to 67%); the CPU 4% to 21%. The
-  hardware decides the stakes: the A100 runs FP64 at half its FP32 rate (9.7 against 19.5 TFLOPS), the A40 at about
-  1/64 (0.58 against 37.4).
-- **When resumed**: the test tolerances (measured, listed on the branch) and whether the two process-wide JAX settings
-  above are scoped to JAXDISORT's functions.
+not immediately. The exploration, its measurements and what is left to do are in that branch's `docs/PORT_NOTES.md`,
+*Part 2 exploration*.

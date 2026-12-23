@@ -49,25 +49,18 @@ def affine_transform_poly_coeffs(poly_coeffs, a_arr, b_arr):
     if Ncoeffs <= 1:  # Also no coefficients, as for no isotropic source
         return poly_coeffs
 
-    if Ncoeffs == 2:
-        a_inv = 1 / a_arr
-        return jnp.stack(
-            [poly_coeffs[:, 0] + (a_inv * -b_arr) * poly_coeffs[:, 1], a_inv * poly_coeffs[:, 1]], axis=1
-        )
+    Ncoeffs_arange = np.arange(Ncoeffs)
+    pascal = sc.linalg.pascal(Ncoeffs, kind="upper")
+    pow_for_shifts = np.triu(Ncoeffs_arange[None, :] - Ncoeffs_arange[:, None])
 
-    else:  # General case, Ncoeffs >= 3 (also works for Ncoeffs = 1 or 2; the unrolled cases are for speed)
-        Ncoeffs_arange = np.arange(Ncoeffs)
-        pascal = sc.linalg.pascal(Ncoeffs, kind="upper")
-        pow_for_shifts = np.triu(Ncoeffs_arange[None, :] - Ncoeffs_arange[:, None])
+    # The powers are taken by repeated multiplication, whose derivative is finite where the base is 0
+    T = (
+        pascal[None, :, :]
+        * _int_powers(1 / a_arr, Ncoeffs).T[:, None, :]
+        * _int_powers(-b_arr, Ncoeffs).T[:, pow_for_shifts]
+    )  # Transformation matrix for the polynomial coefficients
 
-        # The powers are taken by repeated multiplication, whose derivative is finite where the base is 0
-        T = (
-            pascal[None, :, :]
-            * _int_powers(1 / a_arr, Ncoeffs).T[:, None, :]
-            * _int_powers(-b_arr, Ncoeffs).T[:, pow_for_shifts]
-        )  # Transformation matrix for the polynomial coefficients
-
-        return jnp.einsum("lij, lj -> li", T, poly_coeffs)
+    return jnp.einsum("lij, lj -> li", T, poly_coeffs)
 
 
 
@@ -229,23 +222,17 @@ def compute_BC_Fourier_modes(b, mu, phi0, NFourier, Nphi=256):
         A float, or a function which does not vary with ``phi`` (determined only where its values are not traced),
         has only the zeroth mode.
     """
+    mu = _atleast_1d(mu)
     if callable(b):
         phi, Fourier_weights = _Fourier_weights(Nphi, NFourier)
         # A NumPy function is called with NumPy arguments where they are not traced
-        if _is_concrete(mu, phi0):
-            mu = np.atleast_1d(np.asarray(mu, dtype=float))
-            phi_args = np.mod(float(phi0) + phi, 2 * pi)
-        else:
-            mu = jnp.atleast_1d(mu)
-            phi_args = jnp.mod(phi0 + phi, 2 * pi)
-        values = b(mu[:, None], phi_args[None, :])
+        values = b(mu[:, None], _atleast_1d((phi0 + phi) % (2 * pi))[None, :])
         if not _is_concrete(values):
             return (jnp.broadcast_to(values, (mu.size, Nphi)) @ Fourier_weights).T
         values = np.broadcast_to(np.asarray(values), (mu.size, Nphi))
         if not np.all(values == values[:, :1]):
             return jnp.asarray((values @ Fourier_weights).T)
         b = values[:, 0]
-    mu = jnp.atleast_1d(mu)
     return jnp.zeros((NFourier, mu.size)).at[0].set(b)
 
 
@@ -274,10 +261,7 @@ def compute_BDRF_Fourier_modes(BDRF, mu, neg_mup, NFourier, Nphi_BDRF=192):
         Modes beyond the length of a list are zero.
     """
     # A NumPy function is called with NumPy arguments where they are not traced
-    if _is_concrete(mu, neg_mup):
-        mu, neg_mup = np.atleast_1d(np.asarray(mu, dtype=float)), np.atleast_1d(np.asarray(neg_mup, dtype=float))
-    else:
-        mu, neg_mup = jnp.atleast_1d(mu), jnp.atleast_1d(neg_mup)
+    mu, neg_mup = _atleast_1d(mu), _atleast_1d(neg_mup)
     shape = (mu.size, neg_mup.size)
     if callable(BDRF):
         phi_BDRF, Fourier_weights = _Fourier_weights(Nphi_BDRF, NFourier)
@@ -793,25 +777,6 @@ def _int_powers(x, K):
 
 
 
-def _legendre_p_all(n, x):
-    """Legendre polynomials of degrees 0 to ``n`` at ``x`` by their three-term recurrence, stacked along a new
-    leading axis; the values of ``scipy.special.legendre_p_all(n, x)[0]``, traceable by JAX."""
-    x = jnp.asarray(x, dtype=_DTYPE)
-    P0 = jnp.ones_like(x)
-    if n == 0:
-        return P0[None]
-
-    def step(carry, ell):
-        P_prev, P = carry  # Degrees ell - 1 and ell
-        P_next = ((2 * ell + 1) * x * P - ell * P_prev) / (ell + 1)
-        return (P, P_next), P_next
-
-    # Unrolled: on a GPU each iteration of a loop launches its own kernels
-    _, P_rest = lax.scan(step, (P0, x), jnp.arange(1, n, dtype=_DTYPE), unroll=32)
-    return jnp.concatenate([P0[None], x[None], P_rest], axis=0)
-
-
-
 def _snap_mu(mu):
     """Checks that the polar angle cosines ``mu`` (array) of the intensity functions of ``jaxdisort`` with
     ``interpolate_mu=True`` are between -1 and 1 and returns them with those of ``|mu| < 1e-8`` at ``|mu| = 1e-8``;
@@ -879,25 +844,13 @@ def _mathscr_v_coeffs(Nscoeffs, s_poly_coeffs, G, K, G_inv_mu_inv):
 
     Returns an array of shape ``NLayers x NQuad x Nscoeffs``.
     """
-    if Nscoeffs == 1:
-        s0 = s_poly_coeffs[:, 0:1]  # (NLayers, 1), broadcasts along NQuad
-        return G @ (G_inv_mu_inv * (s0 / K))[:, :, None]
+    p = np.arange(Nscoeffs)[:, None]
+    q = np.arange(Nscoeffs)[None, :]
+    factorials = sc.special.factorial(np.arange(2 * Nscoeffs))
+    source_derivs = jnp.pad(s_poly_coeffs, ((0, 0), (0, Nscoeffs)))[:, p + q] * (factorials[p + q] / factorials[q])
 
-    if Nscoeffs == 2:
-        s0 = s_poly_coeffs[:, 0:1]  # (NLayers, 1)
-        s1 = s_poly_coeffs[:, 1:2]  # (NLayers, 1)
-        K_inv = 1 / K
-        B = jnp.stack([G_inv_mu_inv * K_inv * (s0 + s1 * K_inv), G_inv_mu_inv * (s1 * K_inv)], axis=-1)
-        return G @ B
-
-    else:  # General case, Nscoeffs >= 3 (also works for Nscoeffs = 1 or 2; the unrolled cases are for speed)
-        p = np.arange(Nscoeffs)[:, None]
-        q = np.arange(Nscoeffs)[None, :]
-        factorials = sc.special.factorial(np.arange(2 * Nscoeffs))
-        source_derivs = jnp.pad(s_poly_coeffs, ((0, 0), (0, Nscoeffs)))[:, p + q] * (factorials[p + q] / factorials[q])
-
-        K_inv_powers = jnp.moveaxis(_int_powers(1 / K, Nscoeffs + 1)[1:], 0, -1)       # (NLayers, NQuad, p)
-        return G @ (G_inv_mu_inv[:, :, None] * (K_inv_powers @ source_derivs))
+    K_inv_powers = jnp.moveaxis(_int_powers(1 / K, Nscoeffs + 1)[1:], 0, -1)       # (NLayers, NQuad, p)
+    return G @ (G_inv_mu_inv[:, :, None] * (K_inv_powers @ source_derivs))
 
 
 

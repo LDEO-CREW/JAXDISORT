@@ -327,11 +327,12 @@ def _hemisphere_modes_kernel(
     t_whole_end = st0[end : NLayers + end]
     t_last_start = st0[l + start]                                                    # (Ntau,)
     path_whole = jnp.abs(t_whole_end - t_whole_start)[:, None] / abs_mu[None, :]     # (NLayers, Nmu)
-    path_last = jnp.abs(t - t_last_start)[:, None] / abs_mu[None, :]                 # (Ntau, Nmu)
+    # Signed, not through `abs`: JAX takes the derivative of `abs` at 0 (`t` at the start) to be 1, which is wrong if upward
+    path_last = (end - start) * (t - t_last_start)[:, None] / abs_mu[None, :]        # (Ntau, Nmu)
     attenuation_whole, attenuation_last = jnp.exp(-path_whole), jnp.exp(-path_last)
 
     # Coefficients at `mu` of the exponential terms of the source function in each layer, before `amplitudes`.
-    asso_leg = _asso_leg_table_by_offset(mu, Nm_src, NLeg)                           # (Nm_src, NLeg, Nmu)
+    asso_leg = _asso_leg_table_by_offset(mu, Nm_src, NLeg, 1)                        # (Nm_src, NLeg, Nmu)
     asso_leg_even = jnp.swapaxes(asso_leg[:, 0::2], 1, 2)                            # (Nm_src, Nmu, NLeg/2)
     asso_leg_odd = jnp.swapaxes(asso_leg[:, 1::2], 1, 2)
     even = asso_leg_even[:, None, :, :] @ precomputed["moments_even"][:Nm_src]       # (Nm_src, NLayers, Nmu, N)
