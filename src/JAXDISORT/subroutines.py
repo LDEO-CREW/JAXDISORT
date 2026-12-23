@@ -13,7 +13,6 @@ from functools import lru_cache
 _DTYPE = jnp.float32
 _SHORTCUT_THRESHOLD = 1e-8          # |omega * weighted Legendre coefficient| at or below which a (mode, layer) pair does not scatter
 _RESONANCE_SHIFT = 1e-3             # Eigenvalues within this of 1 / mu0 are moved to exactly this from it (beam resonance; `docs/PORT_NOTES.md`)
-_IOTS_NEAR_SINGULAR = 0.01          # |1 - mu * rate| below which the integration of the source function uses `exprel`
 _IMS_TAYLOR_RADIUS = 1.0            # |z| below which the IMS correction evaluates phi2(z) by its Taylor series
 _MU_SNAP = 1e-8                     # |mu| below which the intensity is evaluated at |mu| = `_MU_SNAP`
 _FOURIER_ERROR_FLOOR = 1e-6         # Relative magnitude below which the intensity is ignored by the Fourier error
@@ -50,25 +49,18 @@ def affine_transform_poly_coeffs(poly_coeffs, a_arr, b_arr):
     if Ncoeffs <= 1:  # Also no coefficients, as for no isotropic source
         return poly_coeffs
 
-    if Ncoeffs == 2:
-        a_inv = 1 / a_arr
-        return jnp.stack(
-            [poly_coeffs[:, 0] + (a_inv * -b_arr) * poly_coeffs[:, 1], a_inv * poly_coeffs[:, 1]], axis=1
-        )
+    Ncoeffs_arange = np.arange(Ncoeffs)
+    pascal = sc.linalg.pascal(Ncoeffs, kind="upper")
+    pow_for_shifts = np.triu(Ncoeffs_arange[None, :] - Ncoeffs_arange[:, None])
 
-    else:  # General case, Ncoeffs >= 3 (also works for Ncoeffs = 1 or 2; the unrolled cases are for speed)
-        Ncoeffs_arange = np.arange(Ncoeffs)
-        pascal = sc.linalg.pascal(Ncoeffs, kind="upper")
-        pow_for_shifts = np.triu(Ncoeffs_arange[None, :] - Ncoeffs_arange[:, None])
+    # The powers are taken by repeated multiplication, whose derivative is finite where the base is 0
+    T = (
+        pascal[None, :, :]
+        * _int_powers(1 / a_arr, Ncoeffs).T[:, None, :]
+        * _int_powers(-b_arr, Ncoeffs).T[:, pow_for_shifts]
+    )  # Transformation matrix for the polynomial coefficients
 
-        # The powers are taken by repeated multiplication, whose derivative is finite where the base is 0
-        T = (
-            pascal[None, :, :]
-            * _int_powers(1 / a_arr, Ncoeffs).T[:, None, :]
-            * _int_powers(-b_arr, Ncoeffs).T[:, pow_for_shifts]
-        )  # Transformation matrix for the polynomial coefficients
-
-        return jnp.einsum("lij, lj -> li", T, poly_coeffs)
+    return jnp.einsum("lij, lj -> li", T, poly_coeffs)
 
 
 
@@ -230,23 +222,17 @@ def compute_BC_Fourier_modes(b, mu, phi0, NFourier, Nphi=256):
         A float, or a function which does not vary with ``phi`` (determined only where its values are not traced),
         has only the zeroth mode.
     """
+    mu = _atleast_1d(mu)
     if callable(b):
         phi, Fourier_weights = _Fourier_weights(Nphi, NFourier)
         # A NumPy function is called with NumPy arguments where they are not traced
-        if _is_concrete(mu, phi0):
-            mu = np.atleast_1d(np.asarray(mu, dtype=float))
-            phi_args = np.mod(float(phi0) + phi, 2 * pi)
-        else:
-            mu = jnp.atleast_1d(mu)
-            phi_args = jnp.mod(phi0 + phi, 2 * pi)
-        values = b(mu[:, None], phi_args[None, :])
+        values = b(mu[:, None], _atleast_1d((phi0 + phi) % (2 * pi))[None, :])
         if not _is_concrete(values):
             return (jnp.broadcast_to(values, (mu.size, Nphi)) @ Fourier_weights).T
         values = np.broadcast_to(np.asarray(values), (mu.size, Nphi))
         if not np.all(values == values[:, :1]):
             return jnp.asarray((values @ Fourier_weights).T)
         b = values[:, 0]
-    mu = jnp.atleast_1d(mu)
     return jnp.zeros((NFourier, mu.size)).at[0].set(b)
 
 
@@ -275,10 +261,7 @@ def compute_BDRF_Fourier_modes(BDRF, mu, neg_mup, NFourier, Nphi_BDRF=192):
         Modes beyond the length of a list are zero.
     """
     # A NumPy function is called with NumPy arguments where they are not traced
-    if _is_concrete(mu, neg_mup):
-        mu, neg_mup = np.atleast_1d(np.asarray(mu, dtype=float)), np.atleast_1d(np.asarray(neg_mup, dtype=float))
-    else:
-        mu, neg_mup = jnp.atleast_1d(mu), jnp.atleast_1d(neg_mup)
+    mu, neg_mup = _atleast_1d(mu), _atleast_1d(neg_mup)
     shape = (mu.size, neg_mup.size)
     if callable(BDRF):
         phi_BDRF, Fourier_weights = _Fourier_weights(Nphi_BDRF, NFourier)
@@ -864,25 +847,13 @@ def _mathscr_v_coeffs(Nscoeffs, s_poly_coeffs, G, K, G_inv_mu_inv):
 
     Returns an array of shape ``NLayers x NQuad x Nscoeffs``.
     """
-    if Nscoeffs == 1:
-        s0 = s_poly_coeffs[:, 0:1]  # (NLayers, 1), broadcasts along NQuad
-        return G @ (G_inv_mu_inv * (s0 / K))[:, :, None]
+    p = np.arange(Nscoeffs)[:, None]
+    q = np.arange(Nscoeffs)[None, :]
+    factorials = sc.special.factorial(np.arange(2 * Nscoeffs))
+    source_derivs = jnp.pad(s_poly_coeffs, ((0, 0), (0, Nscoeffs)))[:, p + q] * (factorials[p + q] / factorials[q])
 
-    if Nscoeffs == 2:
-        s0 = s_poly_coeffs[:, 0:1]  # (NLayers, 1)
-        s1 = s_poly_coeffs[:, 1:2]  # (NLayers, 1)
-        K_inv = 1 / K
-        B = jnp.stack([G_inv_mu_inv * K_inv * (s0 + s1 * K_inv), G_inv_mu_inv * (s1 * K_inv)], axis=-1)
-        return G @ B
-
-    else:  # General case, Nscoeffs >= 3 (also works for Nscoeffs = 1 or 2; the unrolled cases are for speed)
-        p = np.arange(Nscoeffs)[:, None]
-        q = np.arange(Nscoeffs)[None, :]
-        factorials = sc.special.factorial(np.arange(2 * Nscoeffs))
-        source_derivs = jnp.pad(s_poly_coeffs, ((0, 0), (0, Nscoeffs)))[:, p + q] * (factorials[p + q] / factorials[q])
-
-        K_inv_powers = jnp.moveaxis(_int_powers(1 / K, Nscoeffs + 1)[1:], 0, -1)       # (NLayers, NQuad, p)
-        return G @ (G_inv_mu_inv[:, :, None] * (K_inv_powers @ source_derivs))
+    K_inv_powers = jnp.moveaxis(_int_powers(1 / K, Nscoeffs + 1)[1:], 0, -1)       # (NLayers, NQuad, p)
+    return G @ (G_inv_mu_inv[:, :, None] * (K_inv_powers @ source_derivs))
 
 
 

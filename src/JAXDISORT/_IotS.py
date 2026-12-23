@@ -4,7 +4,6 @@ from JAXDISORT.subroutines import (
     _snap_mu,
     _is_concrete,
     _atleast_1d,
-    _IOTS_NEAR_SINGULAR,
     compute_BC_Fourier_modes,
     compute_BDRF_Fourier_modes,
     exprel,
@@ -269,7 +268,8 @@ def _build_IotS(
 def _segment_integrals(coeffs, rate, exp_start, exp_end, path, attenuation, mu):
     """Integral over path segments of the exponential terms of the source function, attenuated along the path
     to the end of each segment. The integral of each exponential is
-    (its value at the end - its attenuated value at the start) / (1 - mu * rate).
+    (its value at the end - its attenuated value at the start) / (1 - mu * rate), here evaluated through `exprel`: the
+    difference cancels in single precision over thin segments (refer to `docs/PORT_NOTES.md`, *Path integrals*).
 
     Arguments of _segment_integrals
     |         Variable          |           Shape             |
@@ -282,20 +282,11 @@ def _segment_integrals(coeffs, rate, exp_start, exp_end, path, attenuation, mu):
 
     Returns an array of shape `Nm_src x Nseg x Nmu`.
     """
-    denom = 1 - mu[:, None] * rate[:, :, None, :]                                       # (Nm_src, Nseg, Nmu, Nexp)
-    exp_integrals = exp_end[:, :, None, :] - attenuation[:, :, None] * exp_start[:, :, None, :]
-    # Near the removable singularity the integral is evaluated through phi1, which is exact at the singularity.
-    # Its argument `x` is the rate, per unit `path`, at which the integrand decays back along the path;
-    # if `x` is negative the integrand is largest at the start of the segment and is referenced to there.
-    near = jnp.abs(denom) < _IOTS_NEAR_SINGULAR
-    x = denom * path[:, :, None]
-    phi1 = exprel(-jnp.abs(x))    # 1 at x = 0
-    exp_integrals = jnp.where(
-        near,
-        (path[:, :, None] * phi1) * jnp.where(
-            x >= 0, exp_end[:, :, None, :], attenuation[:, :, None] * exp_start[:, :, None, :]
-        ),
-        exp_integrals / jnp.where(near, 1, denom),
+    # `x` is the rate, per unit `path`, at which the integrand decays back along the path; if it is negative the integrand
+    # is largest at the start of the segment and is referenced to there, so that `exprel` never overflows
+    x = (1 - mu[:, None] * rate[:, :, None, :]) * path[:, :, None]                      # (Nm_src, Nseg, Nmu, Nexp)
+    exp_integrals = path[:, :, None] * exprel(-jnp.abs(x)) * jnp.where(
+        x >= 0, exp_end[:, :, None, :], attenuation[:, :, None] * exp_start[:, :, None, :]
     )
     return jnp.einsum("isak, isak -> isa", coeffs, exp_integrals)
 
@@ -327,7 +318,8 @@ def _hemisphere_modes_kernel(
     t_whole_end = st0[end : NLayers + end]
     t_last_start = st0[l + start]                                                    # (Ntau,)
     path_whole = jnp.abs(t_whole_end - t_whole_start)[:, None] / abs_mu[None, :]     # (NLayers, Nmu)
-    path_last = jnp.abs(t - t_last_start)[:, None] / abs_mu[None, :]                 # (Ntau, Nmu)
+    # Signed, not through `abs`: JAX takes the derivative of `abs` at 0 (`t` at the start) to be 1, which is wrong if upward
+    path_last = (end - start) * (t - t_last_start)[:, None] / abs_mu[None, :]        # (Ntau, Nmu)
     attenuation_whole, attenuation_last = jnp.exp(-path_whole), jnp.exp(-path_last)
 
     # Coefficients at `mu` of the exponential terms of the source function in each layer, before `amplitudes`.

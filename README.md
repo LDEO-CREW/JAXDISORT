@@ -30,12 +30,17 @@ Measured against `main` on an A100 (the retrieval configuration of `pydisotest/J
   accurate to about 1e-3).
 * Two thresholds are re-tuned to float32: `_RESONANCE_SHIFT` 1e-3 (1e-6 on `main`) and `_FOURIER_ERROR_FLOOR` 1e-6
   (1e-8); the others keep their float64 values.
+* `subroutines._legendre_p_all` stays: in float32 the table of associated Legendre functions, which `main` uses instead,
+  errs by up to 7e-4 at degree 1535 (at scattering angles of 0 and 180 degrees), against 3e-6.
+* The integrals along a path for intensities at interpolated angles are all evaluated through `exprel`; `main`'s other
+  formula cancels over thin layers in float32 (intensities off by up to 2% at a total optical thickness of 1e-3, against
+  5e-6).
 
 # To finish
 Details are in `docs/PORT_NOTES.md`, *Part 2 exploration*.
 * Re-tune the test tolerances to float32 (the tests still use those of float64), then re-enable GitHub Actions.
 * Run the `jit` and `vmap` test modes.
 * Decide between the two process-wide JAX settings above and the same settings scoped to JAXDISORT's functions.
-* Merge the changes `main` has made since this branch split from it.
+* Carry over the changes `main` has made since this branch split from it.
 
 Like `main`, this branch was written by Claude Opus 5.5 and has not yet been reviewed by a human.

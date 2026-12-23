@@ -125,8 +125,7 @@ The mathematics is documented in PythonicDISORT's Jupyter Notebook (https://pyth
 
 ```bash
 pip install -r docs/requirements.txt
-cd docs
-make html   # output in docs/_build/html
+sphinx-build docs docs/_build/html
 ```
 
 ## License

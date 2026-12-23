@@ -144,21 +144,11 @@ radiances by IotS; Jacobians are forward mode with 7 tangents.
   19.4 s (Jacobian) and 5.3 s (fluxes), loading from the persistent compilation cache 0.07 to 0.33 s; a process with one
   function starts in 3 to 5 s and holds 0.6 GB (forward, fluxes) or 1.1 GB (Jacobian). One A100 at batch 128 does the
   work of about 225 cores (forward) or 315 (Jacobian).
-- **What works on CPUs**: pin each process to one hardware thread (`taskset -c`); XLA and OpenBLAS (which runs JAX's
-  LAPACK calls) size their thread pools to the CPU affinity, so the process runs single-threaded. Unpinned processes
-  must at least set `OPENBLAS_NUM_THREADS=1`: OpenBLAS's threads spin on every CPU, and 6 unpinned processes made almost
-  no progress without it. `--xla_cpu_multi_thread_eigen=false` changes nothing measurable.
-- **GPU profile** (2026-12-12; `jax.profiler.trace`, whose CUPTI kernel events carry the JAX name stack unless XLA's
-  CUDA graphs hide it, `XLA_FLAGS=--xla_gpu_enable_command_buffer=`; `cost_analysis()` and `memory_analysis()` of the
-  compiled call). Before the optimizations kept on 2026-12-12:
-  - One column (22 ms) was bound by kernel launches: 3954 kernels and 4905 device copies per call, the GPU busy less
-    than half the time; the 1536-step Legendre recurrence of the NT corrections alone was 3087 kernels and 5 ms.
-  - At batch 256 (240 ms, GPU 94% busy) batched small dense linear algebra dominated: block Thomas's LU and triangular
-    solves on 48 x 48 blocks 38%, cuSOLVER's Jacobi `eigh` on 24 x 24 blocks 23%, layout transposes about 10%. Roofline
-    (XLA's count, which omits the cuSOLVER and cuBLAS calls): 0.55 flop/byte, 0.19 TFLOP/s (2% of the FP64 peak) and
-    345 GB/s (22% of the HBM bandwidth): small-matrix kernels, not compute, bound the throughput.
-  - A Jacobian at batch 64 (20 GB of temporaries) was mostly block Thomas's forward-mode tangents: the elimination
-    factors of every layer, mode and column for each of the 7 tangents.
+- **GPU profile** (`jax.profiler.trace`, whose CUPTI kernel events carry the JAX name stack unless XLA's CUDA graphs
+  hide it, `XLA_FLAGS=--xla_gpu_enable_command_buffer=`; `cost_analysis()` of the compiled call): small-matrix kernels,
+  not compute, bound the throughput. By XLA's count, which omits the cuSOLVER and cuBLAS calls, a batch of 256 ran at
+  0.55 flop/byte, 0.19 TFLOP/s (2% of the FP64 peak) and 345 GB/s (22% of the HBM bandwidth) before the optimizations
+  of 2026-12-12.
 - **Jacobian profile** (2026-12-13; A100 at batch 128 and one CPU core). From forward to Jacobian, on the GPU and on the
   CPU: the eigen step 44 to 259 ms and 76 to 414 ms (on the CPU most of another 266 ms outside the named kernels are
   tangents of its 24 x 24 matrices); block Thomas 48 to 115 ms and 60 to 196 ms; IotS 5 to 57 ms and 12 to 212 ms. Pure
@@ -299,3 +289,13 @@ shift, sqrt(c / a), is about 1e-3; the Mie case is far from both limits. `_RESON
 against PythonicDISORT 2.0.3: the 40 random configurations of `JAX_reference_test.py` agree to 4.0e-5 (as before), its
 resonance case (mu0 at a node) to 8.0e-6. `_FOURIER_ERROR_FLOOR` 1e-8 -> 1e-6 as the exploration recommended (not
 measured again); the other thresholds keep their float64 values. The tests keep their float64 tolerances.
+
+**Path integrals** (user, 2026-12-23). `_segment_integrals` (IotS) evaluates every integral of an exponential along a
+path through `exprel`, while `main` does so only near the removable singularity: its other formula is a difference
+which cancels over thin layers. The largest relative error of any intensity at interpolated angles, against float64 `main` (2
+layers, 16 streams, Henyey-Greenstein g = 0.75, albedo 0.1), by total optical thickness:
+
+| | 1e-4 | 1e-3 | 1e-2 | 0.1 | 1 | 10 |
+|---|---|---|---|---|---|---|
+| The two formulas of `main` | 1.3e-1 | 1.9e-2 | 9.5e-4 | 7.1e-5 | 5.3e-6 | 4.4e-7 |
+| `exprel` alone | 5.2e-6 | 4.8e-6 | 2.1e-6 | 4.9e-6 | 1.8e-6 | 4.7e-7 |

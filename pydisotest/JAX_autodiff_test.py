@@ -206,12 +206,13 @@ def test_autodiff_evaluation_points():
 
     points = dict(tau=jnp.asarray(tau_eval), phi=jnp.asarray(phi_eval), mu=jnp.asarray(mu_eval[:-1]))  # Not at |mu| = 1
     check_derivatives(F, points, seed=4)
-    # The tau-derivative which autodiff gives is that of `tau_derivative_order = 1`
+    # The tau-derivative which autodiff gives is that of `tau_derivative_order = 1`, also at the boundaries of the layers
+    tau_all = jnp.asarray(np.concatenate([tau_eval, [0.0], params["tau_arr"]]))
     _, flux_up, _, _, u = solve(params, NQuad=16, interpolate_mu=True)
     for f, df in (
         (lambda t: flux_up(t), lambda t: flux_up(t, 1)),
         (lambda t: u(mu_eval[:-1], t, phi_eval), lambda t: u(mu_eval[:-1], t, phi_eval, 1)),
     ):
-        autodiff = np.asarray(jax.vmap(jax.jacfwd(f))(jnp.asarray(tau_eval)))
-        analytic = np.asarray(jax.vmap(df)(jnp.asarray(tau_eval)))
+        autodiff = np.asarray(jax.vmap(jax.jacfwd(f))(tau_all))
+        analytic = np.asarray(jax.vmap(df)(tau_all))
         assert np.max(np.abs(autodiff - analytic)) <= 1e-10 * np.max(np.abs(analytic))
