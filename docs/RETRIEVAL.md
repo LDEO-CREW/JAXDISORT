@@ -181,8 +181,9 @@ reflectance (`noise_model.band_calibrated`).
     gain-ratio rule.
 - Stops: no step lowers J; J falls by less than 1 %; the step is below 2e-3 relative; 12 iterations. Each retrieval
   then continues to a tight stop, so that results do not depend on where the optimizer stopped: the Newton decrement
-  √(gᵀH⁻¹g), the distance to the minimum of the quadratic model in posterior σ, at most ε/3 = 0.033 (or 20
-  iterations).
+  √(gᵀH⁻¹g), the distance to the minimum of the quadratic model in posterior σ, at most ε/3 = 0.033 (or 50
+  iterations: one profile, 92, needs 31, along a valley where J has almost no curvature and Gauss–Newton steps are
+  short).
 - **τ_bot pre-retrieval.** With r_e pinned to the climatological adiabat (σ 0.1 µm), 4 damped iterations estimate
   τ_bot, which sets where the retrieval starts. Started from the climatological τ_bot, 3 of 125 profiles fell into
   wrong minima.
@@ -342,7 +343,8 @@ the measurement does not reject it, and fewer zigzags.
 
 ## Campaigns
 
-`scripts/retrieval_campaign.py` retrieves many profiles in one run; by default the 125 of VOCALS-REx.
+`scripts/retrieval_campaign.py` retrieves many profiles in one run; by default the 125 of VOCALS-REx. Run it on
+a GPU: they take 4 minutes on one A100, against 110 with a process per profile on 16 hardware threads.
 
 - **The forward is batched, not the optimizer.** Each profile runs the retrieval unchanged in a thread. Its forward
   evaluations (reflectances, Jacobians, pool Jacobian) join those of the other profiles in batched calls. Profiles

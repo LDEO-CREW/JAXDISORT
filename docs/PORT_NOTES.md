@@ -267,14 +267,18 @@ data live outside the repository, in the workspace's `stage2_runs/`.
   core's interface at transport depth 1; below it fixed knots, the interface and one per width, added after greedy,
   which starts from the top (`RETRIEVAL.md`, Node selection).
 - The prior stays the climatology (uninformative would only mean a larger uncertainty), with correlation length two
-  resolution widths, the longest that costs no resolved structure, as the default. Natural variability (ℓ = 4 in s) is
-  the variant for a population that is trusted (`RETRIEVAL.md`, Prior).
-- Greedy's gain threshold is 0.5, without a cap on the nodes (`RETRIEVAL.md`, Node selection). This and the correlation
-  length were set on the evidence of the campaigns of 2026-12-22, in the user's absence: to be confirmed.
+  resolution widths, the longest that costs no resolved structure, as the default (user, 2026-12-23). Natural
+  variability (ℓ = 4 in s) is the variant for a population that is trusted (`RETRIEVAL.md`, Prior).
+- Greedy's gain threshold is 0.5, without a cap on the nodes (`RETRIEVAL.md`, Node selection; user, 2026-12-23).
+- The full campaigns assume the truth's v_e and leave the v_e error term out; a truth at another v_e, and the term, are a
+  separate, labelled experiment (user, 2026-12-23): `OSSE_VEFF=0.037` (the truths) with
+  `RETRIEVAL_OPTICS_CACHE=<the 0.029 table>`, and for the term `VE_ERROR_TABLE=<the 0.046 table>` and
+  `VE_ERROR_SIGMA=0.017`.
 - The curvature penalty is ported in its adiabat-neutral form only, disabled (λ = 0).
 - No re-meshing (*Re-meshing*).
 - The LM runs per profile on the host; the forward evaluations of a campaign are batched on the GPU (`RETRIEVAL.md`,
-  section Campaigns).
+  section Campaigns). Full campaigns, and re-solves of many answers, run this way (user, 2026-12-23): it is about 28
+  times faster than a process per profile on 16 hardware threads (*Campaigns*).
 - 64 streams and 32 Fourier modes; 32 views generated outside 5° of backscatter (glory geometries are operationally
   rare), and 8 more in their gaps for the truths (*Streams, Fourier modes and views*).
 - "Operationally sufficient" accuracy is, for now, a retrieval bias of at most about 0.3 posterior σ under the
@@ -314,7 +318,7 @@ columns of the nearly conservative 1.038 µm band, where the derivative's roundi
   two-point retrieval, the hybrid test and greedy selection at the two-point solution with the veiled core's knots,
   and the multi-point retrieval if the test fires. Each retrieval runs to the campaign stop, the LM's ordinary rules (no step lowers J, J falls by
   less than 1 %, the step is below 2e-3 relative, or 12 iterations), then on to the tight stop, the Newton decrement
-  √(gᵀH⁻¹g) ≤ ε/3 (or 20 more iterations), so that its answer does not depend on where the optimizer stopped; the
+  √(gᵀH⁻¹g) ≤ ε/3 (or 50 more iterations), so that its answer does not depend on where the optimizer stopped; the
   candidate pool is built at the tight solution. Every stage is stored atomically, keyed on its configuration, and
   every LM run checkpoints each iteration, with its convergence, so a converged run resumes as converged. The
   sidecars record the layering and its error at each solution.
@@ -484,8 +488,7 @@ a median 0.05 noise units (at most 0.7) and left the 64-stream error unchanged.
 `stage2_runs/batch/gpu`). The 125 profiles: 4.0 min, 6.9 with an empty compilation cache, against 110 on 16 hardware
 threads with one pinned process each and no GPU; 3.0–3.7 min for each further campaign in the same process
 (`stage2_runs/tuning/campaigns.py`). With the current defaults, noise-free: 40 with a multi-node stage, the layering
-checks at most 0.098, one answer short of the tight stop (92: its cost still falls by about 0.1 per damped step after
-the 20 iterations).
+checks at most 0.098, every answer at the tight stop (92 after 31 iterations, the others within 20).
 - The answers equal those of a CPU to a median 4e-9 in ln x (at most 6e-7).
 - Knot intervals due equal shares of the layers are common, since the candidates lie at equal steps of depth resolution.
   The upper one gets the odd layer (`layers.depth_resolution_edges`): left to rounding, it differed between CPU and GPU.
@@ -511,9 +514,9 @@ the 20 iterations).
 of 12 test profiles (the thinnest, the thickest and the most jagged), noise-free; then three checks: every profile is
 retrieved and both stages' answers meet the layering tolerance in full; each final answer moves by at most ε + 2ε/3
 posterior σ when re-solved, from itself, on every layer halved twice (ε for the layering, ε/3 for each of the two tight
-stops); the analysis and the standard figures run: 3 passed in 19 minutes, the campaign on the GPU and the re-solves on
-12 hardware threads shared with other runs; on the campaign's batched forward the re-solves take
-about 2 minutes, warm (`stage2_runs/tuning/resolve_check.py`). With one process per profile, 6 at once, the
+stops); the analysis and the standard figures run: 3 passed in 2.6 minutes, warm, with the
+campaign (1.5) and the re-solves (0.9) batched on the GPU; the re-solves one after another on 12 hardware threads made it
+19. Without a GPU the batched re-solves take 7.4 minutes on 6 hardware threads, compilation included. With one process per profile, 6 at once, the
 corrected forward, ×1.5 tiers and the resolved truths (2026-12-21, cold compilation
 cache): 3 passed in 34 minutes; per profile a median 7.1 minutes (4.8–16.7; the uncorrected forward on ×2 tiers 9.5,
 2026-12-16); 8 or 12 layers per stage (uncorrected 16 or 32); layering checks at the answers at most 0.088 (estimate)

@@ -1,8 +1,11 @@
 import json
+import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import jax
 import numpy as np
 import pytest
 
@@ -40,18 +43,11 @@ def test_campaign(out_dir):
 
 
 def test_layering_converged(out_dir):
-    """Each answer lies within the layering tolerance of the same retrieval on every layer halved twice: eps posterior
-    standard deviations for the layering, and eps / 3 for each of the two tight stops."""
-    fwd = oc.build_forward(oc.bands_of(oc.load_optics(oc.OPTICS_CACHE)), "retrieval")
-    for i in PROFILES:
-        z = np.load(out_dir / f"{i}_A.npz")
-        fine = roe.gauss_newton_oe(fwd, z["y"], z["s_grid"], layers.halved(layers.halved(z["s_edges"])), z["x_a_log"],
-                                   z["Sa_log"], z["Se"], eps=np.inf, x0=z["x_hat_log"], n_iter=20, lm=1e-2, xtol=None,
-                                   cost_rtol=None, ntol=oc.LAYER_EPS / 3)
-        d = fine.x - z["x_hat_log"]
-        distance = float(np.sqrt(d @ np.linalg.solve(roe.posterior_diagnostics(fine.K, fine.Sa, fine.Se).S_hat, d)))
-        assert distance <= oc.LAYER_EPS * (1 + 2 / 3), (i, distance)
-        fwd.release_compiled()
+    """Each answer lies within the layering tolerance of the same retrieval on every layer halved twice (`resolve`)."""
+    # A process of its own: this one computes on the CPU (`conftest.py`) and has started NumPy's many BLAS threads
+    env = dict(os.environ, OPENBLAS_NUM_THREADS="1", JAX_COMPILATION_CACHE_DIR=jax.config.jax_compilation_cache_dir)
+    proc = subprocess.run([sys.executable, __file__, str(out_dir)], capture_output=True, text=True, env=env)
+    assert proc.returncode == 0, proc.stderr[-2000:]
 
 
 def test_analysis_and_figures(out_dir):
@@ -62,3 +58,27 @@ def test_analysis_and_figures(out_dir):
         proc = subprocess.run([sys.executable, str(SCRIPTS / "plot_retrieved_profile.py"), str(i), "A", str(out_dir)],
                               capture_output=True, text=True)
         assert proc.returncode == 0 and (out_dir / f"{i}_A.png").exists(), (i, proc.stderr[-2000:])
+
+
+def resolve(out_dir):
+    """Re-solves every answer from itself on every layer halved twice, batched as in a campaign (on the GPU if there is
+    one): it moves by at most eps posterior standard deviations for the layering, and eps / 3 for each of the two tight
+    stops."""
+    sys.path.insert(0, str(SCRIPTS))
+    import retrieval_campaign as rc
+    fwd = rc.BatchedForward(rc.rw.forward_of(rc.rw.OPTICS))
+
+    def check(i):
+        z = np.load(out_dir / f"{i}_A.npz")
+        fine = roe.gauss_newton_oe(fwd, z["y"], z["s_grid"], layers.halved(layers.halved(z["s_edges"])), z["x_a_log"],
+                                   z["Sa_log"], z["Se"], eps=np.inf, x0=z["x_hat_log"], **rc.rw.TIGHT)
+        d = fine.x - z["x_hat_log"]
+        distance = float(np.sqrt(d @ np.linalg.solve(roe.posterior_diagnostics(fine.K, fine.Sa, fine.Se).S_hat, d)))
+        assert distance <= oc.LAYER_EPS * (1 + 2 / 3), (i, distance)
+
+    with ThreadPoolExecutor(len(PROFILES)) as profiles:
+        list(profiles.map(check, PROFILES))
+
+
+if __name__ == "__main__":
+    resolve(Path(sys.argv[1]))

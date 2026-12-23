@@ -58,7 +58,7 @@ CURVATURE_LAMBDA = float(os.environ.get("CURVATURE_LAMBDA") or 0.0)
 NOISE = oc.noise()
 GN_KW = dict(n_iter=12, lm=1e-2, xtol=2e-3, cost_rtol=0.01, verbose=__name__ == "__main__")    # The campaign stop
 # The tight stop: the Newton decrement, at a third of the layering tolerance (section Estimation)
-TIGHT = dict(GN_KW, n_iter=20, xtol=None, cost_rtol=None, ntol=oc.LAYER_EPS / 3)
+TIGHT = dict(GN_KW, n_iter=50, xtol=None, cost_rtol=None, ntol=oc.LAYER_EPS / 3)
 S_DENSE = np.linspace(0.0, 1.0, 50)            # Normalized depths of the stored dense profiles
 TAU_BOT_OK = (0.3, 100.0)                      # Profiles outside are segmentation artifacts
 

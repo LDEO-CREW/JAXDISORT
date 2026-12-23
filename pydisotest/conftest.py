@@ -47,8 +47,8 @@ def pytest_addoption(parser):
         choices=("jax", "reference", "all"),
         help="jax (default; GitHub Actions): JAX_*_test.py except JAX_reference_test.py, and the fast tests of the"
         " retrieval (layers_test.py, retrieval_oe_test.py). reference: these and JAX_reference_test.py. all: every"
-        " *_test.py, including the tests of PythonicDISORT and the retrieval test (retrieval_test.py: about 30 minutes on"
-        " 8 cores, 20 with a GPU, with the workspace data). Test files named on the command line always run.",
+        " *_test.py, including the tests of PythonicDISORT and the retrieval test (retrieval_test.py: 3 minutes on a"
+        " GPU, about 20 on 12 cores, with the workspace data). Test files named on the command line always run.",
     )
 
 
