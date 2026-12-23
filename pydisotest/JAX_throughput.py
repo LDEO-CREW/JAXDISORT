@@ -16,7 +16,7 @@ import time
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--device", choices=("cpu", "gpu"), required=True)
-parser.add_argument("--threads", type=int, default=0, help="Run on the first N CPUs (0: all)")
+parser.add_argument("--threads", type=int, default=0, help="Run on the first N CPUs (0: all; otherwise Linux only)")
 parser.add_argument("--batches", type=int, nargs="+", default=[1, 8, 64, 256])
 parser.add_argument("--NLayers", type=int, default=16)
 parser.add_argument("--repeats", type=int, default=3)
@@ -84,7 +84,7 @@ def timed(function, *inputs):
 
 
 device = jax.devices()[0]
-results = dict(device=str(device), threads=len(os.sched_getaffinity(0)), NLayers=args.NLayers, eigh=args.eigh, runs=[])
+results = dict(device=str(device), threads=args.threads or os.cpu_count(), NLayers=args.NLayers, eigh=args.eigh, runs=[])
 forward = jax.jit(jax.vmap(toa))
 jac = jax.jit(jax.vmap(jacobian, in_axes=(0, 0, 0, None)))
 directions = jnp.asarray(np.random.default_rng(0).normal(size=(Nstate, 2 * args.NLayers)))
