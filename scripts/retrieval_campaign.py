@@ -29,7 +29,7 @@ KNOTS = 24                     # knots of every profile, padded below the base; 
 COLUMNS = 3                    # Jacobian columns of a unit: those of the two-point state
 # The layers of one call's units together (at least one unit), to which its memory and time are proportional: 7 GB for a
 # GPU's 576; and the threads that make the calls
-CALL_LAYERS, CALLERS = (576, 2) if jax.default_backend() == "gpu" else (1, len(os.sched_getaffinity(0)))
+CALL_LAYERS, CALLERS = (576, 2) if jax.default_backend() == "gpu" else (1, os.cpu_count())
 
 
 class BatchedForward(roe.RetrievalForward):
