@@ -3,7 +3,6 @@ and metrics): the profile-shape error W1 and its baselines, the LWP bias with th
 distances with the test of non-adiabaticity, and the DOFS and SIC.
 
 Usage: retrieval_analysis.py <sidecar_dir> [--pattern '*_A.npz'] [--out summary.json]
-       retrieval_analysis.py --selftest
 """
 import argparse
 import json
@@ -37,7 +36,7 @@ def analyze_sidecar(path, re_max):
     s_grid = d["s_grid"]
     tau_bot, tb_t = float(d["tau_bot_ret"]), float(d["truth_tau_bot"])
     re_nodes, r_base = d["re_nodes_ret"], float(d["r_base_ret"])
-    S_hat = d["S_hat_log"]
+    S_hat, dofs = d["S_hat_log"], np.diag(d["A_log"])
 
     # LWP and its biases: against the in-situ int LWC dz, and against (2/3) int r_e dtau of the truth, which shares
     # the forward's Q_ext = 2 (the difference of the two is that bookkeeping, not the retrieval's)
@@ -82,8 +81,8 @@ def analyze_sidecar(path, re_max):
         d2_re=float((re_nodes - re_truth_nodes) @ Sinv @ (re_nodes - re_truth_nodes)),
         d2_adia_min=roe.best_fit_adiabatic(s_grid, re_truth_nodes, tau_bot, metric="maha", Sinv=Sinv)["d2"],
         d2_adia_xhat=d2_adia_xhat, sig_nonadia=bool(d2_adia_xhat > stats.chi2.ppf(0.95, k)),
-        dofs=float(d["dofs"]), sic=float(d["sic"]), dofs_profile=float(d["dofs_profile"]),
-        dofs_r_base=float(d["dofs_r_base"]), dofs_tau_bot=float(d["dofs_tau_bot"]),
+        dofs=float(d["dofs"]), sic=float(d["sic"]), dofs_profile=float(dofs[:k].sum()),
+        dofs_r_base=float(dofs[k]), dofs_tau_bot=float(dofs[k + 1]),
         re_max_edge=bool(re_nodes[0] >= re_max - 1.0))           # The top node within 1 um of the table's ceiling
 
 
@@ -133,48 +132,10 @@ def run(sidecar_dir, pattern, out_json):
     return rows, summary
 
 
-def selftest():
-    """The LWP formula against its limits and a dense integral, and every metric on a synthetic sidecar."""
-    import tempfile
-    assert abs(lwp_piecewise_adiabatic([10.0, 1e-3], [0.0, 1.0], 20.0) - 5 / 9 * 20 * 10) < 1e-2   # (5/9) tau r_top
-    assert abs(lwp_piecewise_adiabatic([8.0, 8.0], [0.0, 1.0], 15.0) - 2 / 3 * 8 * 15) < 1e-9
-    s = np.linspace(0.0, 1.0, 4001)
-    re = (6.0 ** 5 + (11.0 ** 5 - 6.0 ** 5) * (1 - s)) ** 0.2
-    assert abs(lwp_piecewise_adiabatic([11.0, 6.0], [0.0, 1.0], 12.0) - 2 / 3 * np.trapezoid(re, 12 * s)) < 1e-6
-    k, tb = 4, 12.0
-    s_grid, re_nodes, r_base = np.linspace(0.0, 0.75, k), np.array([11.0, 10.0, 8.5, 7.0]), 6.0
-    s_dense = np.linspace(0, 1, 50)
-    re_dense = np.interp(s_dense, np.append(s_grid, 1.0), np.append(re_nodes, r_base) ** 5) ** 0.2
-    truth_tau = np.linspace(0, tb, 61)                    # The nodes are samples
-    truth_re = np.interp(truth_tau / tb, np.append(s_grid, 1.0), np.append(re_nodes, r_base) ** 5) ** 0.2 + 0.3
-    x = np.log(np.r_[re_nodes, r_base, tb])
-    sc = dict(index=13, flight="RF13", config="A", k=k, s_grid=s_grid, tau_bot_ret=tb, truth_tau_bot=tb,
-              r_base_ret=r_base, re_nodes_ret=re_nodes, x_hat_log=x, x_a_log=x + 0.1,
-              S_hat_log=np.diag(np.r_[np.full(k, 0.01), 0.04, 1e-4]), s_dense=s_dense, re_ours_dense=re_dense,
-              re_truth_dense=np.interp(s_dense, truth_tau / tb, truth_re), re_adia_dense=re_dense,
-              truth_tau=truth_tau, truth_re=truth_re, truth_lwc=np.linspace(0.35, 0.0, 61),
-              truth_altitude=np.linspace(1200, 900, 61), truth_r_base=r_base + 0.3, converged=True, n_gn=6,
-              chi2_red=0.9, layering_error=0.05, dofs=2.7, sic=9.0, dofs_profile=1.6, dofs_r_base=0.1,
-              dofs_tau_bot=1.0)
-    with tempfile.TemporaryDirectory() as td:
-        np.savez(Path(td) / "13_A.npz", **sc)
-        rows, summary = run(td, "*_A.npz", None)
-    row = rows[0]
-    assert abs(row["lwp_ours"] - 2 / 3 * np.trapezoid(re_dense, tb * s_dense)) < 0.02 * row["lwp_ours"]
-    assert row["d_w1"] == 0.0 and not row["re_max_edge"] and np.isfinite(row["d2_adia_min"])
-    # The truth is 0.3 um above the estimate at every node: d2_re = sum (0.3 / (0.1 r_e))^2
-    assert abs(row["d2_re"] / np.sum((0.3 / (0.1 * re_nodes)) ** 2) - 1) < 1e-9
-    print("selftest passed")
-
-
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("sidecar_dir", nargs="?")
+    ap.add_argument("sidecar_dir")
     ap.add_argument("--pattern", default="*_A.npz")
     ap.add_argument("--out")
-    ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
-    if a.selftest:
-        selftest()
-    else:
-        run(a.sidecar_dir, a.pattern, a.out)
+    run(a.sidecar_dir, a.pattern, a.out)

@@ -37,6 +37,10 @@ class CloudProfile:
     flight: str            # source flight id (e.g. 'RF01')
 
     @property
+    def usable(self) -> bool:                           # The others are segmentation artifacts
+        return self.tau.size >= 5 and 0.3 <= self.tau_bot <= 100.0
+
+    @property
     def tau_bot(self) -> float:
         return float(self.tau[-1])
 
@@ -199,20 +203,15 @@ def _load_bundle(path: Path) -> list[CloudProfile]:
             for i in range(int(z["n"]))]
 
 
-def load_all_profiles(data_dir: str | Path, *, flights: list[str] | None = None,
-                      **kw) -> list[CloudProfile]:
-    """Read every (or selected) flight in ``data_dir`` and return all profiles.
-    ``data_dir`` may instead be a truth bundle written by :func:`save_profiles`."""
+def load_all_profiles(data_dir: str | Path) -> list[CloudProfile]:
+    """The profiles of every flight in ``data_dir``, or of a truth bundle written by :func:`save_profiles`."""
     data_dir = Path(data_dir)
     if data_dir.suffix == ".npz":
         return _load_bundle(data_dir)
-    paths = sorted(data_dir.glob("*.nc"))
-    if flights is not None:
-        paths = [p for p in paths if any(p.name.startswith(f) for f in flights)]
     out: list[CloudProfile] = []
-    for p in paths:
+    for p in sorted(data_dir.glob("*.nc")):
         try:
-            out.extend(find_profiles(read_flight(p), **kw))
+            out.extend(find_profiles(read_flight(p)))
         except (OSError, ValueError):
             continue
     return out
@@ -266,23 +265,8 @@ def vocals_climatology(profiles: list[CloudProfile], *,
 
 
 # ----------------------------------------------------------------------------
-# 4. LWP and the zero-bias constant v_e (`docs/RETRIEVAL.md`, section Posterior and metrics)
+# 4. The width factor and the v_e that closes the LWP (`docs/RETRIEVAL.md`, sections Error model, Posterior and metrics)
 # ----------------------------------------------------------------------------
-# The tau above uses the monodisperse second-moment shortcut r_e^2 N_c. The exact second moment is smaller by the
-# width factor C = M2/(M0 r_e^2) <= 1, which for the Hansen & Travis (1974, section 2.4) gamma distribution is
-# C = (1 - v_e)(1 - 2 v_e). So the retrieval-native LWP = (2/3) int r_e dtau (Q_ext -> 2) exceeds the in-situ
-# int LWC dz even for a perfect r_e(tau); inverting the factor per profile gives the v_e that zeroes its LWP bias.
-
-def lwp_true_z(profile: CloudProfile) -> float:
-    """In-situ truth LWP [g/m²] = |∫ LWC dz| over the penetration."""
-    return float(abs(np.trapezoid(profile.lwc, profile.altitude)))
-
-
-def lwp_native(profile: CloudProfile) -> float:
-    """Retrieval-native LWP [g/m²] = (2/3)∫ r_e[µm] dτ (width-blind, Q_ext=2)."""
-    return float((2.0 / 3.0) * np.trapezoid(profile.r_e, profile.tau))
-
-
 def width_factor_gamma(v_e):
     """Gamma-DSD width factor ``C = (1 − v_e)(1 − 2 v_e)`` (= M2/(M0 r_e²) for the Hansen & Travis 1974 standard
     distribution, section 2.4). Clipped to v_e ∈ [0, 0.45]; the family requires v_e < 1/2."""
@@ -290,21 +274,8 @@ def width_factor_gamma(v_e):
     return (1.0 - v) * (1.0 - 2.0 * v)
 
 
-def veff_from_width_factor(C):
-    """Invert the gamma closure: the v_e ∈ [0, ½) with ``(1−v)(1−2v) = C``,
-    i.e. ``v = (3 − √(1 + 8C))/4`` (physical branch)."""
-    C = np.clip(np.asarray(C, float), 0.0, 1.0)
-    return (3.0 - np.sqrt(1.0 + 8.0 * C)) / 4.0
-
-
 def zero_bias_veff(profile: CloudProfile) -> float:
-    """The profile's **zero-LWP-bias constant**: the single v_e satisfying
-
-        lwp_native(p) · (1 − v)(1 − 2v) = lwp_true_z(p).
-
-    A constant v_e in the LWP bookkeeping is exactly a constant width factor,
-    so this inversion is the *best-fit constant by construction* for this
-    profile; its ensemble spread is what no single global constant can remove.
-    """
-    return float(veff_from_width_factor(lwp_true_z(profile)
-                                        / lwp_native(profile)))
+    """The constant v_e that closes the profile's LWP: `width_factor_gamma` inverted at its in-situ int LWC dz over
+    (2/3) int r_e dtau, which is at most 1. The median over the 125 profiles is the mismatched truth's 0.037."""
+    C = abs(np.trapezoid(profile.lwc, profile.altitude)) / (2 / 3 * np.trapezoid(profile.r_e, profile.tau))
+    return float((3 - np.sqrt(1 + 8 * C)) / 4)

@@ -2,7 +2,6 @@ from JAXDISORT.subroutines import (
     _mathscr_v_coeffs,
     _poly_tau_derivative,
     _Fourier_error,
-    _is_concrete,
     _atleast_1d,
     compute_BC_Fourier_modes,
     compute_BDRF_Fourier_modes,
@@ -209,20 +208,18 @@ def _assemble_intensity_and_fluxes(
             attenuation = jnp.exp(-from_boundary[None, :] / jnp.abs(mu)[:, None]) * (
                 scale_tau[l][None, :] / mu[:, None]
             ) ** tau_derivative_order                                                              # (Nmu, Ntau)
-            concrete = _is_concrete(mu, phi)
-            abs_mu, phi_args = (np.abs(mu), np.asarray(phi)) if concrete else (jnp.abs(mu), phi)
+            abs_mu = abs(mu)  # NumPy where not traced, like `phi`
             # The intensity entering at the boundary beyond the first `NFourier` Fourier modes; (Nmu, Nphi)
             boundary = jnp.zeros((mu.size, phi.size))
             # The BC minus its first `NFourier` Fourier modes
             if callable(b):
-                boundary = boundary + b(abs_mu[:, None], phi_args[None, :]) - b_at_mu.T @ cosines
+                boundary = boundary + b(abs_mu[:, None], phi[None, :]) - b_at_mu.T @ cosines
             # The BDRF minus its first `NFourier` Fourier modes if it is a function, else its listed modes from the
             # `NFourier`-th on; (Nmu, Nphi).
             if upward and reflects_beam_beyond:
                 if callable(BDRF):
-                    mu0_args = np.array([mu0]) if concrete and _is_concrete(mu0, phi0) else jnp.atleast_1d(mu0)
                     BDRF_beyond = jnp.broadcast_to(
-                        BDRF(abs_mu[:, None, None], mu0_args[None, :, None], (phi0 - phi_args)[None, None, :]),
+                        BDRF(abs_mu[:, None, None], _atleast_1d(mu0)[None, :, None], (phi0 - phi)[None, None, :]),
                         (mu.size, 1, phi.size),
                     )[:, 0, :] - BDRF_at_mu_mu0[:, :, 0].T @ cosines
                 else:
@@ -401,9 +398,7 @@ def _assemble_intensity_and_fluxes(
         # `subroutines.generate_diff_act_flux_funcs` integrates the zeroth Fourier mode at the quadrature nodes
         u0._at_quad_nodes = u0_at_nodes  # Attach the function
         # Hereafter `_um_at_nodes` serves only the fluxes and `u0_at_nodes`, i.e. the zeroth Fourier mode, so drop the rest.
-        um_arrays.update(K_collect=K_collect[:1], GC_collect=GC_collect[:1], tau_rates=tau_rates[:1])
-        if B_collect is not None:
-            um_arrays.update(B_collect=B_collect[:1])
+        um_arrays["GC_collect"] = GC_collect[:1]
     # --------------------------------------------------------------------------------------------------------------------------
 
     # Attach other useful attributes

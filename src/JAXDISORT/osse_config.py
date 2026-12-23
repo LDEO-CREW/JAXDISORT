@@ -15,9 +15,7 @@ import os
 import numpy as np
 
 # --- the observing system ----------------------------------------------------------------------------------------------
-# Bands (um); OSSE_BANDS (comma-separated) overrides them, and they are in the signature.
-BANDS = ([float(b) for b in os.environ["OSSE_BANDS"].split(",")] if os.environ.get("OSSE_BANDS")
-         else [0.55, 0.67, 0.86, 1.038, 1.24, 1.64, 2.13, 2.26, 3.7])
+BANDS = [0.55, 0.67, 0.86, 1.038, 1.24, 1.64, 2.13, 2.26, 3.7]     # um
 NB = len(BANDS)
 NQUAD = 64
 NFOURIER = 32                          # Fourier modes of every band (`docs/RETRIEVAL.md`, section Forward)
@@ -35,11 +33,11 @@ PHI0 = 0.0
 ALBEDO = 0.06                          # Lambertian sea surface
 # Effective variance of the size distribution of the optics (OSSE_VEFF overrides; in the signature)
 V_EFF = float(os.environ.get("OSSE_VEFF", "0.029"))
-# The assumed error model, a noise_model.from_spec string (OSSE_NOISE overrides). The truth radiances are noise-free,
-# so it is not in the signature.
-NOISE_SPEC = os.environ.get("OSSE_NOISE", "band")
-RE_BOUNDS = (2.0, float(os.environ.get("OSSE_RE_MAX", "22.0")))    # optics table support and state bounds (um)
-TAU_BOUNDS = (0.1, 60.0)                                           # state bounds of tau_bot
+# The assumed error model (section Error model): the relative error of a band, shared by its views, and of a
+# measurement, and an additive floor. The truth radiances are noise-free, so it is not in the signature.
+K_BAND, K_RAND, FLOOR = 0.02, 0.005, 1e-3
+RE_BOUNDS = (2.0, 22.0)                # optics table support and state bounds (um)
+TAU_BOUNDS = (0.1, 60.0)               # state bounds of tau_bot
 RE_GRID_N = 181                        # effective radii of the optics table
 N_RADII = 4096                         # radii of its size-distribution quadrature
 
@@ -82,7 +80,7 @@ VIEW_PHI = VIEW_PHI_FULL[RETRIEVAL_VIEW_IDX]
 
 
 def signature():
-    """Fingerprint of everything that defines what the truth radiances mean: ``(payload, hash)``."""
+    """Fingerprint of everything that defines what the truth radiances mean."""
     payload = dict(
         solver="do", bands=[float(b) for b in BANDS], nquad=NQUAD, nfourier=NFOURIER, truth_nquad=TRUTH_NQUAD,
         truth_nfourier=TRUTH_NFOURIER, truth_f_max=TRUTH_F_MAX, mu0=MU0, i0=I0, phi0=PHI0,
@@ -91,16 +89,7 @@ def signature():
         retrieval_view_idx=[int(i) for i in RETRIEVAL_VIEW_IDX], view_phi=round(float(VIEW_PHI_FULL[0]), 6),
         delta_M=True, NT_cor=True, x64=True,
     )
-    return payload, hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
-
-
-def bands_of(table):
-    """The rows of an optics table for `BANDS`, in their order."""
-    wl = np.asarray(table["wavelengths"], float)
-    idx = [int(np.argmin(np.abs(wl - b))) for b in BANDS]
-    if not np.allclose(wl[idx], BANDS):
-        raise ValueError(f"optics table bands {wl} do not contain {BANDS}")
-    return dict(table, wavelengths=wl[idx], omega=np.asarray(table["omega"])[idx], leg=np.asarray(table["leg"])[idx])
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def load_optics(cache_path):
@@ -125,10 +114,18 @@ def build_forward(table, views, band_batch=None, NQuad=NQUAD, NFourier=NFOURIER,
                             band_batch=band_batch, correction=correction)
 
 
-def noise():
-    """The assumed error model (`NOISE_SPEC`)."""
-    from JAXDISORT import noise_model
-    return noise_model.from_spec(NOISE_SPEC)
+def noise_covariance(y):
+    """The assumed error covariance of the band-major reflectances ``y``."""
+    band = np.repeat(np.arange(NB), y.size // NB)
+    return np.diag((K_RAND * y) ** 2 + FLOOR ** 2) + K_BAND ** 2 * np.outer(y, y) * (band[:, None] == band)
+
+
+def add_noise(y, seed):
+    """``y`` with one realization of its error."""
+    rng, n_view = np.random.default_rng(seed), y.size // NB
+    rel = K_RAND * rng.standard_normal(y.size) + np.repeat(K_BAND * rng.standard_normal(NB), n_view)
+    rng.standard_normal(n_view + 1)                # Unused, so that a seed keeps the draws of the tuning runs
+    return y * (1.0 + rel) + FLOOR * rng.standard_normal(y.size)
 
 
 def select_retrieval_views(y_full):
@@ -139,8 +136,7 @@ def select_retrieval_views(y_full):
 def load_radiance(cache_path, index):
     """The truth radiances of profile ``index`` and its truth fields, from a cache whose signature must be this
     observing system's; ``truth_tol`` is the cache's layering tolerance."""
-    d = np.load(cache_path)
-    _, want = signature()
+    d, want = np.load(cache_path), signature()
     if str(d["signature_hash"]) != want:
         raise ValueError(f"radiance cache {cache_path} was made under another observing system "
                          f"({d['signature_hash']} != {want}); regenerate it with generate_osse_radiances.py")

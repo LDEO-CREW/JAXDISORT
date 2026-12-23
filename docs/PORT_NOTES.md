@@ -143,21 +143,11 @@ radiances by IotS; Jacobians are forward mode with 7 tangents.
   19.4 s (Jacobian) and 5.3 s (fluxes), loading from the persistent compilation cache 0.07 to 0.33 s; a process with one
   function starts in 3 to 5 s and holds 0.6 GB (forward, fluxes) or 1.1 GB (Jacobian). One A100 at batch 128 does the
   work of about 225 cores (forward) or 315 (Jacobian).
-- **What works on CPUs**: pin each process to one hardware thread (`taskset -c`); XLA and OpenBLAS (which runs JAX's
-  LAPACK calls) size their thread pools to the CPU affinity, so the process runs single-threaded. Unpinned processes
-  must at least set `OPENBLAS_NUM_THREADS=1`: OpenBLAS's threads spin on every CPU, and 6 unpinned processes made almost
-  no progress without it. `--xla_cpu_multi_thread_eigen=false` changes nothing measurable.
-- **GPU profile** (2026-12-12; `jax.profiler.trace`, whose CUPTI kernel events carry the JAX name stack unless XLA's
-  CUDA graphs hide it, `XLA_FLAGS=--xla_gpu_enable_command_buffer=`; `cost_analysis()` and `memory_analysis()` of the
-  compiled call). Before the optimizations kept on 2026-12-12:
-  - One column (22 ms) was bound by kernel launches: 3954 kernels and 4905 device copies per call, the GPU busy less
-    than half the time; the 1536-step Legendre recurrence of the NT corrections alone was 3087 kernels and 5 ms.
-  - At batch 256 (240 ms, GPU 94% busy) batched small dense linear algebra dominated: block Thomas's LU and triangular
-    solves on 48 x 48 blocks 38%, cuSOLVER's Jacobi `eigh` on 24 x 24 blocks 23%, layout transposes about 10%. Roofline
-    (XLA's count, which omits the cuSOLVER and cuBLAS calls): 0.55 flop/byte, 0.19 TFLOP/s (2% of the FP64 peak) and
-    345 GB/s (22% of the HBM bandwidth): small-matrix kernels, not compute, bound the throughput.
-  - A Jacobian at batch 64 (20 GB of temporaries) was mostly block Thomas's forward-mode tangents: the elimination
-    factors of every layer, mode and column for each of the 7 tangents.
+- **GPU profile** (`jax.profiler.trace`, whose CUPTI kernel events carry the JAX name stack unless XLA's CUDA graphs
+  hide it, `XLA_FLAGS=--xla_gpu_enable_command_buffer=`; `cost_analysis()` of the compiled call): small-matrix kernels,
+  not compute, bound the throughput. By XLA's count, which omits the cuSOLVER and cuBLAS calls, a batch of 256 ran at
+  0.55 flop/byte, 0.19 TFLOP/s (2% of the FP64 peak) and 345 GB/s (22% of the HBM bandwidth) before the optimizations
+  of 2026-12-12.
 - **Jacobian profile** (2026-12-13; A100 at batch 128 and one CPU core). From forward to Jacobian, on the GPU and on the
   CPU: the eigen step 44 to 259 ms and 76 to 414 ms (on the CPU most of another 266 ms outside the named kernels are
   tangents of its 24 x 24 matrices); block Thomas 48 to 115 ms and 60 to 196 ms; IotS 5 to 57 ms and 12 to 212 ms. Pure
@@ -229,29 +219,15 @@ at full bandwidth. At batch 1 the same launches run with little work each, and t
 ## Part 2 (float32, branch `f32`)
 
 **Deferred** (user, 2026-12-13): of importance, since GPUs with fast double precision are rare and growing rarer, but
-not immediately. The exploration (branch `f32`, its `docs/PORT_NOTES.md`, *Part 2 exploration*; scripts and results
-in `~/ext/f32study`), against Stamnes' DISORT 4.0.99 in single precision (which solves its eigenproblems in double):
-- **Plain float32 fails on the GPU**, by 3% to 33% in the top-of-atmosphere radiances. JAX computes float32 matrix
-  products in TensorFloat-32 on the A100 by default (about 1e-3), and float32 eigenproblems are wrong in every Fourier
-  mode: K^2 spans up to 11 orders of magnitude, and cuSOLVER's float32 Jacobi method errs by 4e-3 in modes >= 1 (QR by
-  15%, LAPACK on the CPU by 6e-6).
-- **What works**: the eigen step in float64 (`jax_explicit_x64_dtypes = "allow"`), everything else in float32, matrix
-  products at `"highest"` precision. Radiances agree with float64 to 3e-6 to 9e-5 (DISORT in single precision: 4e-6 to
-  4e-5); Jacobians to 3e-5 to 3e-4 of each column's largest value. Block Thomas needs neither refinement nor pivoting in
-  float32 (forward errors as LAPACK's `sgbsv`). Re-tuned thresholds: `_RESONANCE_SHIFT` 1e-3, `_FOURIER_ERROR_FLOOR`
-  1e-6.
-- **The float64 study**: the A100 gains 20% to 36% at batches of 32 or more (3% to 10% at batch 1), the float64 eigen
-  step then taking half of the GPU time (pure float32, inaccurate, would gain 53% to 67%); the CPU 4% to 21%. The
-  hardware decides the stakes: the A100 runs FP64 at half its FP32 rate (9.7 against 19.5 TFLOPS), the A40 at about
-  1/64 (0.58 against 37.4).
-- **When resumed**: the test tolerances (measured, listed on the branch) and whether the two process-wide JAX settings
-  above are scoped to JAXDISORT's functions.
+not immediately. The exploration, its measurements and what is left to do are in that branch's `docs/PORT_NOTES.md`,
+*Part 2 exploration*.
+
 ## Stage 2 (branch `retrieval`)
 
-The branch is `main` and the retrieval pipeline built on `jaxdisort`; it replaces earlier retrieval code, and fixes to
-the solver reach it by merging `main`. Stage 2 builds, tests and tunes the pipeline. The method is in
-`docs/RETRIEVAL.md`, the analysis of layering and stream errors in `docs/LAYERING_AND_STREAMS.md`. Study scripts and
-data live outside the repository, in the workspace's `stage2_runs/`.
+The branch is `main` and the retrieval pipeline built on `jaxdisort`; it replaces earlier retrieval code. `main` is never
+merged into it: a change to the solver is made on each branch (user, 2026-12-23). Stage 2 builds, tests and tunes the
+pipeline. The method is in `docs/RETRIEVAL.md`, the analysis of layering and stream errors in
+`docs/LAYERING_AND_STREAMS.md`. Study scripts and data live outside the repository, in the workspace's `stage2_runs/`.
 
 **Decisions** (user, 2026-12-14 to 2026-12-22; the evidence is in the sections named):
 - The retrieval runs on `main`'s `jaxdisort`, not on a pruned copy of it (*Forward*).
@@ -289,39 +265,21 @@ data live outside the repository, in the workspace's `stage2_runs/`.
   so that their accuracy is not an issue (*Truth radiances*).
 
 **Forward** (2026-12-21). `retrieval_oe.RetrievalForward` evaluates `jaxdisort` (`f_arr`, `NT_cor=True`,
-`BDRF=[albedo]`, `interpolate_mu=True`) at τ = 0 along the views. From 2026-12-14 the branch had run a copy of the
-solver pruned to these outputs, with geometry tables precomputed in NumPy (`toa.py`, since deleted),
-equal to `jaxdisort` to 2e-13 (`stage2_runs/proto/toa_vs_main`):
-
-| | pruned | `jaxdisort` |
-|---|---|---|
-| one CPU core, 64 streams, 32 modes, 32 views, 1 band; 16 / 32 layers: forward | 0.300 / 0.611 s | 0.312 / 0.653 s |
-| the same, 5-parameter Jacobian | 1.27 / 2.68 s | 1.30 / 2.78 s |
-| compile on one core, forward / Jacobian (16 layers) | 6.0 / 12.5 s | 10.4 / 18.4 s |
-| A100, 48 streams, 16 layers, 24 views; columns/s, forward / 7-parameter Jacobian: batch 1 | 157 / 79 | 108 / 68 |
-| batch 32 | 980 / 290 | 861 / 270 |
-| batch 128 | 1254 / 297 (peak 18.5 GB) | 1214 / 282 (23.4 GB) |
-
-The eigen step and block Thomas, which both share, take 76–82 % of a call on one core. A 2–6 % gain per call does not
-pay for a second solver: the persistent compilation cache absorbs the compile times, operations need isotropic sources
-(thermal emission at 3.7 µm) and BRDFs, which `jaxdisort` has, and one solver lets fixes reach the branch by merge.
-The rebuilt forward equals the pruned one at the retrieval configuration (three states, with and without the
-correction; `stage2_runs/rebuild_check`): reflectances to 3e-12, Jacobians to 7e-9 of their largest entry, in the r_e
-columns of the nearly conservative 1.038 µm band, where the derivative's rounding error is of that size.
+`BDRF=[albedo]`, `interpolate_mu=True`) at τ = 0 along the views. A copy of the solver pruned to these outputs is only
+2–6 % faster per call on one core (64 streams, 32 modes, 32 views, 16 or 32 layers) and 3–14 % on an A100 (48 streams,
+16 layers, 24 views, batches of 32 and 128; `stage2_runs/proto/toa_vs_main`), since the eigen step and block Thomas,
+which both share, take most of a call. That does not pay for a second solver: operations need isotropic sources
+(thermal emission at 3.7 µm) and BRDFs, which `jaxdisort` has, and with one solver a fix is the same edit on every branch.
 
 **Retrieval machinery** (2026-12-14). Ported and rewritten to the branch's conventions:
-- Modules: `optics_table` (the Mie table), `noise_model`, `vocals_io`, `osse_config` (the observing system and the
+- Modules: `optics_table` (the Mie table), `vocals_io`, `osse_config` (the observing system, its noise and the
   signature that gates every cache), `layers` (the layering and its error estimate), `retrieval_oe` (the forward model
   on `jaxdisort`; priors; the LM; the hybrid test and greedy selection; the posterior; W1 and the best-fit
-  adiabat), `runtime_setup` (core pinning, slot registry under `~/.jaxdisort_core_slots`).
+  adiabat), `runtime_setup` (core pinning, by a lock per core under `~/.jaxdisort_core_slots`).
 - `scripts/retrieval_worker.py`, one profile end to end: the v_e error term (optional), the τ_bot pre-retrieval, the
   two-point retrieval, the hybrid test and greedy selection at the two-point solution with the veiled core's knots,
-  and the multi-point retrieval if the test fires. Each retrieval runs to the campaign stop, the LM's ordinary rules (no step lowers J, J falls by
-  less than 1 %, the step is below 2e-3 relative, or 12 iterations), then on to the tight stop, the Newton decrement
-  √(gᵀH⁻¹g) ≤ ε/3 (or 50 more iterations), so that its answer does not depend on where the optimizer stopped; the
-  candidate pool is built at the tight solution. Every stage is stored atomically, keyed on its configuration, and
-  every LM run checkpoints each iteration, with its convergence, so a converged run resumes as converged. The
-  sidecars record the layering and its error at each solution.
+  and the multi-point retrieval if the test fires. Each retrieval runs to the tight stop (`RETRIEVAL.md`, Estimation).
+  Every stage is stored atomically, keyed on its configuration, with the layering and its error at the solution.
 - `generate_osse_radiances.py` (*Truth radiances*); `retrieval_analysis.py`; `plot_retrieved_profile.py` (the standard
   r_e(τ) figure); `export_truth_bundle.py`, which writes the profiles read from the VOCALS-REx flight netCDFs as one
   npz bundle that `vocals_io.load_all_profiles` reads in their place (`VOCALS_DATA`), so that machines without the
@@ -379,9 +337,9 @@ noise-free and noisy), 375 synthetic states, 84 adiabats, the candidate-pool sta
 - **The corrected forward** (adopted 2026-12-21: `RetrievalForward(correction=(16, 2))`,
   `osse_config.LAYER_CORRECTION`). When a low stream count N_lo has nearly the same layering error as 64 streams
   (`LAYERING_AND_STREAMS.md`, section 3), G(L) = F_64[q_L] + F_{N_lo}[q_{2^k L}] − F_{N_lo}[q_L] corrects the
-  64-stream forward's layering error with the cheap model. With N_lo = 16 and k = 3 (2026-12-16) it needed half the
-  64-stream layers or fewer at the uncorrected forward's reliability; end to end the retrieval took 0.65 of the
-  uncorrected forward's time with a warm compilation cache, 0.89 cold.
+  64-stream forward's layering error with the cheap model. On the 12 test profiles it needs 8 or 12 layers per stage
+  (uncorrected 16 or 32) and 0.55 of the uncorrected forward's time (tiers of ×1.5 against ×2, a process per profile,
+  warm compilation cache), for the same nodes, χ² and W1 and answers a median 0.03 posterior σ away (at most 0.09).
 - **The stream count of the correction, and the tier ladder** (2026-12-21; `LAYERING_AND_STREAMS.md`, section 6.3).
   Choosing N_lo per case by checking that its layering error agrees with the next stream count's does not beat a fixed
   N_lo = 16 (total per-call work 0.44–0.51 of the uncorrected forward's with k = 2, which does as well as k = 3). Tiers
@@ -416,16 +374,16 @@ about half a pipeline per pass; even selection at the truth retrieves no better.
 
 **Streams, Fourier modes and views** (Step 6, 2026-12-15/16; `stage2_runs/nquad`, `stage2_runs/separability`,
 `stage2_runs/streams_literature.md`).
-- Modes. With the TMS term carrying all of the single scattering (*ToA forward*), 32 modes are within 7e-9 (relative)
-  of 48 at 48 streams, and within 0.003 noise units of 64 at 64 streams (24 modes: 0.12; 16: 0.78; 22 realistic
-  states, 32 views).
+- Modes. With the TMS term carrying all of the single scattering (`RETRIEVAL.md`, Forward), 32 modes are within 7e-9
+  (relative) of 48 at 48 streams, and within 0.003 noise units of 64 at 64 streams (24 modes: 0.12; 16: 0.78; 22
+  realistic states, 32 views).
 - Streams. Against 256 streams (224 → 256 moved a median 0.12 noise units), linearized at the 12 test answers, 48
   streams bias them a median 0.19 posterior σ (at most 0.79), 64 streams 0.13 (0.45) and 96 streams 0.08 (0.17), at 21
   views outside the glory; with the 3 views within 3° of backscatter, 48 streams reach 3.1 σ. At the 32 views, 64
   streams err a median 2.2 noise units (at most 3.8), 0.07 % rms in radiance (a profile's worst point: a median 0.24
-  %, at most 0.62 %), and bias the answers a median 0.26 σ (at most 0.59). The error is largest in thin clouds, the
-  non-absorbing bands and at scattering angles of 160–175°: multiple scattering near backscatter, which TMS does not
-  correct.
+  %, at most 0.62 %), each measurement within 0.82 of its independent noise, and bias the answers a median 0.26 σ (at
+  most 0.59; 0.18 and 0.37 with 8 of the views). The error is largest in thin clouds, the non-absorbing bands and at
+  scattering angles of 160–175°: multiple scattering near backscatter, which TMS does not correct.
 - **64 streams stay; a fixed stream correction is a possibility, not adopted** (2026-12-22; `stage2_runs/streams`): at
   most a check in research, not for operations. F₂₅₆(x̂) − F₆₄(x̂), evaluated once at the two-point answer x̂ on its
   own layers, would be added to the 64-stream forward as a constant. Over the 125 profiles, linearized at the
@@ -464,31 +422,21 @@ about half a pipeline per pass; even selection at the truth retrieves no better.
   256-stream correction, 32 streams keep a median 0.03σ (at most 1.2; 4 % above 0.3σ). Operational multi-view
   retrievals are 10³–10⁴ times cheaper than ours, with radiative transfer that is simplified, tabulated or emulated;
   the literature agrees on no one route (`stage2_runs/streams_literature.md`).
-- Practice (`LAYERING_AND_STREAMS.md`, section 4): DISORT's documentation advises at least 16 streams for intensities
-  and libRadtran defaults to 16; the MODIS Collection 6 cloud tables use 64, with exact single scattering; TMS
-  reflectances of a water cloud err 0.26–0.44 % at 16–128 streams, flattening near the glory and cloudbow (Korkin et
-  al. 2012), as ours do (0.07 % rms at 64); benchmarks run 360–720 streams. 256 streams are not converged where δ-M still
-  truncates the phase function: the largest droplets need 512–1024 streams at 0.55–1.24 µm, and 256 → 512 moved the
-  reflectances by up to 0.39 noise units on a large-droplet profile at 0.55 µm (512 → 1024: 0.015).
+- Stream counts in practice, and those that resolve the phase function: `LAYERING_AND_STREAMS.md`, section 4.
 - Cost on one core (9 bands, 32 layers, forward / 5-parameter Jacobian): 48 streams and 32 modes 2.5 / 10.7 s, 64 and
   32 4.4 / 19.1 s, 96 and 32 10.4 / 63.0 s; linear in the layers and in the modes.
 
 **Truth radiances** (`generate_osse_radiances.py`; `data/osse_radiances_do_9band_ve0.029.npz`, signature
-ffbe8be1a91fee50). Discrete ordinates through each in-situ profile, every sample a knot, with the layering converged
-(error estimate ≤ 0.01 noise units), a stream correction to 256 streams and 96 Fourier modes at the start layering, and
-its resolved part where 256 streams still truncate the phase function (truncation fraction above 1e-6: 512 streams at
-0.55–1.24 µm, 1024 at 0.55 µm for the largest droplets; on 4 layers, which moves it by at most 0.0003 noise units
-against 32). Their errors are negligible against the retrieval's own 64-stream error, a median 2.2 noise units: computed
-directly at 256 streams, three profiles differ from the composed truths by at most 0.0012 noise units. A fourth (93)
-differs by 0.019, all at 0.55 µm; the composed truth is the converged one there (recomputed, it moves by 4e-5, and its
-stream correction by 1.4e-4 from 64 to 128 layers), so the outlier is that direct run. The resolved part moved them by
-a median 0.05 noise units (at most 0.7) and left the 64-stream error unchanged.
+ffbe8be1a91fee50). The recipe is the script's. Their errors are negligible against the retrieval's own 64-stream error,
+a median 2.2 noise units: computed directly at 256 streams, three profiles differ from the composed truths by at most
+0.0012 noise units, and a fourth (93) by 0.019, all at 0.55 µm, where the direct run is the outlier: recomputed, the
+composed truth moves by 4e-5.
 
 **Campaigns** (`scripts/retrieval_campaign.py`; 2026-12-22, one A100-SXM4-40GB with 12 hardware threads;
 `stage2_runs/batch/gpu`). The 125 profiles: 4.0 min, 6.9 with an empty compilation cache, against 110 on 16 hardware
 threads with one pinned process each and no GPU; 3.0–3.7 min for each further campaign in the same process
 (`stage2_runs/tuning/campaigns.py`). With the current defaults, noise-free: 40 with a multi-node stage, the layering
-checks at most 0.098, every answer at the tight stop (92 after 31 iterations, the others within 20).
+checks at most 0.098, every answer at the tight stop.
 - The answers equal those of a CPU to a median 4e-9 in ln x (at most 6e-7).
 - Knot intervals due equal shares of the layers are common, since the candidates lie at equal steps of depth resolution.
   The upper one gets the odd layer (`layers.depth_resolution_edges`): left to rounding, it differed between CPU and GPU.
@@ -514,12 +462,6 @@ checks at most 0.098, every answer at the tight stop (92 after 31 iterations, th
 of 12 test profiles (the thinnest, the thickest and the most jagged), noise-free; then three checks: every profile is
 retrieved and both stages' answers meet the layering tolerance in full; each final answer moves by at most ε + 2ε/3
 posterior σ when re-solved, from itself, on every layer halved twice (ε for the layering, ε/3 for each of the two tight
-stops); the analysis and the standard figures run: 3 passed in 2.6 minutes, warm, with the
-campaign (1.5) and the re-solves (0.9) batched on the GPU; the re-solves one after another on 12 hardware threads made it
-19. Without a GPU the batched re-solves take 7.4 minutes on 6 hardware threads, compilation included. With one process per profile, 6 at once, the
-corrected forward, ×1.5 tiers and the resolved truths (2026-12-21, cold compilation
-cache): 3 passed in 34 minutes; per profile a median 7.1 minutes (4.8–16.7; the uncorrected forward on ×2 tiers 9.5,
-2026-12-16); 8 or 12 layers per stage (uncorrected 16 or 32); layering checks at the answers at most 0.088 (estimate)
-and 0.081 (full); the same nodes, χ² and W1 as the uncorrected forward, whose answers are a median 0.03 posterior σ away
-(at most 0.09; `stage2_runs/retrieval_test_rebuild`). Warm, as in operations: 23 minutes; per profile a median 4.1
-minutes (2.6–8.5), in all 0.55 of the uncorrected forward's time (warm, 2026-12-16).
+stops); the analysis and the standard figures run. It takes 2.6 minutes on the GPU with a warm compilation cache (the
+campaign 1.5, the re-solves 0.9); without one the re-solves take 7.4 minutes on 6 hardware threads, compilation included
+(the campaign: *Campaigns*).

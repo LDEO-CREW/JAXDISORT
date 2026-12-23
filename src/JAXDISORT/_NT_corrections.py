@@ -1,5 +1,5 @@
 from JAXDISORT import subroutines
-from JAXDISORT.subroutines import _is_concrete, _atleast_1d, _legendre_p_all, _Fourier_error, exprel, _IMS_TAYLOR_RADIUS
+from JAXDISORT.subroutines import _is_concrete, _atleast_1d, _Fourier_error, exprel, _IMS_TAYLOR_RADIUS
 from JAXDISORT._solve_for_gen_and_part_sols import _asso_leg_table_by_offset
 
 import numpy as np
@@ -124,7 +124,7 @@ def _NT_corrections(
     TMS_mode_coeffs = (
         ((2 - (modes == 0))[:, None, None] * I0_div_4pi) * scaled_omega_arr[None, :, None]
         * jnp.moveaxis(weighted_scaled_Leg_coeffs[:, degrees], 0, 1)
-        * _asso_leg_table_by_offset(-jnp.atleast_1d(mu0), NLeg, NLeg)[NFourier - 1 :, None, :, 0]
+        * _asso_leg_table_by_offset(-jnp.atleast_1d(mu0), NLeg, NLeg, 1)[NFourier - 1 :, None, :, 0]
     )                                                                    # (Nmodes, NLayers, NLeg)
     # --------------------------------------------------------------------------------------------------------------------------
 
@@ -267,13 +267,13 @@ def _NT_corrections_kernel(
         subroutines.calculate_nu(jnp.concatenate([mu_pos, -abs_mu_neg]), phi, -static["mu0"], static["phi0"]),
         Nmu * Nphi,
     )
-    P = _legendre_p_all(NLeg_all - 1, nu)                                 # (NLeg_all, Nmu * Nphi)
+    P = _asso_leg_table_by_offset(nu, 1, NLeg_all, 32)[0]                 # Those of order 0; (NLeg_all, Nmu * Nphi)
 
     # TMS correction for the intensity (see section 3.7.1), with the Fourier modes of the delta-M single scattering from
     # `NFourier` on added back and, for the Fourier error, mode `NFourier - 1` as one more `phi` column without its cosine
     mathscr_B_series = jnp.moveaxis(jnp.reshape(static["TMS_Leg_coeffs"] @ P, (NLayers, Nmu, Nphi)), 0, 1)
     if NLeg > NFourier or Fourier_error:
-        asso_leg = _asso_leg_table_by_offset(jnp.concatenate([mu_pos, -abs_mu_neg]), NLeg, NLeg)[NFourier - 1 :]
+        asso_leg = _asso_leg_table_by_offset(jnp.concatenate([mu_pos, -abs_mu_neg]), NLeg, NLeg, 1)[NFourier - 1 :]
         modes_B = jnp.einsum("klr, krm -> mlk", static["TMS_mode_coeffs"], asso_leg)   # (Nmu, NLayers, Nmodes)
         cosines = jnp.cos(np.arange(NFourier, NLeg)[:, None] * (static["phi0"] - phi)[None, :])
         mathscr_B_series = mathscr_B_series + modes_B[:, :, 1:] @ cosines

@@ -15,10 +15,8 @@ import pytest
 # without pivoting between block rows, where PythonicDISORT calls LAPACK's banded LU with partial pivoting (`dgbsv`).
 # On DISORT systems with thin to thick layers, many layers, nearly conservative scattering and a reflecting surface,
 # its normwise backward error must be at most 10 machine epsilons, or 10 times that of `dgbsv` (it is backward stable),
-# and its error against the solution refined in extended precision at most 1e-10. In the Fourier mode 0 of nearly
-# conservative scattering it is up to about 100 times less accurate than `dgbsv` (2026-12-12: at worst 8e-13 against
-# 3e-13), which was accepted over iterative refinement and over a pivoted block LU since such errors are far below
-# what radiances need (intensity errors must stay well below 1%).
+# and its error against the solution refined in extended precision at most 1e-10. Refer to `docs/PORT_NOTES.md`, section
+# Block Thomas, for the measured accuracy.
 
 EPS = np.finfo(float).eps
 mu0 = 0.6

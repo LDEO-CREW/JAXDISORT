@@ -1,4 +1,3 @@
-import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -6,7 +5,7 @@ import numpy as np
 import pytest
 
 import JAXDISORT  # noqa: F401  (enables float64)
-from JAXDISORT import layers, retrieval_oe as roe, optics_table as ot, noise_model as nm, vocals_io as vio
+from JAXDISORT import layers, retrieval_oe as roe, optics_table as ot, osse_config as oc, vocals_io as vio
 from JAXDISORT.retrieval_oe import RetrievalForward
 
 # ======================================================================================================
@@ -135,11 +134,6 @@ def test_priors(clim):
     u = np.log(layers.RES_A + layers.RES_B * s * TAU_BOT) / layers.RES_B
     d = np.sqrt(np.diag(Su))
     np.testing.assert_allclose((Su / np.outer(d, d))[:-1, :-1], np.exp(-np.abs(u[:, None] - u[None, :])), rtol=1e-6)
-    # The flat prior: uninformative but for r_base, about the same mean
-    x_f, Sf = roe.flat_prior(S_NODES, clim)
-    np.testing.assert_allclose(x_f, x_a)
-    np.testing.assert_allclose(Sf, np.diag(np.r_[np.full(S_NODES.size, roe.FLAT_SIGMA ** 2), Sa[-2, -2],
-                                                 roe.FLAT_SIGMA ** 2]))
 
 
 def test_veiled_core_knots():
@@ -158,7 +152,7 @@ def test_interface_depth(table):
     re = np.linspace(table["re_min"], table["re_max"], table["n_re"])
     g = np.interp(R_TOP, re, np.asarray(table["leg"])[0, :, 1])
     assert 0.7 < g < 0.9
-    np.testing.assert_allclose(roe.interface_depth(table, R_TOP, 0.69) * (1.0 - g), 0.69, rtol=1e-12)
+    np.testing.assert_allclose(roe.interface_depth(table, R_TOP) * (1.0 - g), 1.0, rtol=1e-12)
 
 
 def test_posterior_diagnostics():
@@ -167,9 +161,6 @@ def test_posterior_diagnostics():
     post = roe.posterior_diagnostics(K, np.diag([4.0, 4.0, 1.0, 25.0]), 0.01 * np.eye(8))
     assert 0.0 < post.dofs <= 4 and post.sic > 0.0
     assert np.all(np.linalg.eigvalsh(post.S_hat) > 0)
-    assert np.all((post.data_fraction >= 0.0) & (post.data_fraction <= 1.0))
-    d = roe.dofs_by_component(post, 2)
-    np.testing.assert_allclose(d["profile"] + d["r_base"] + d["tau_bot"], post.dofs, rtol=1e-12)
 
 
 def test_lm_recovers_truth(fwd, y_truth, clim):
@@ -182,19 +173,6 @@ def test_lm_recovers_truth(fwd, y_truth, clim):
     np.testing.assert_allclose(r_nodes[0], R_TOP, rtol=0.03)                    # the prior pulls it a little
     assert abs(float(tau_bot[0]) - TAU_BOT) < 0.3
     assert all(b < a for a, b in zip(res.cost_history, res.cost_history[1:]))     # monotone descent
-
-
-def test_checkpoint_resume(fwd, y_truth, clim, tmp_path):
-    """An interrupted and resumed run equals an uninterrupted one bit for bit."""
-    x_a, Sa = roe.make_climatology_prior(S_NODES, clim)
-    kw = dict(eps=np.inf, n_iter=6, lm=1e-2, xtol=1e-12)
-    edges = layers.depth_resolution_edges(np.append(S_NODES, 1.0), TAU_BOT, 16)
-    ref = roe.gauss_newton_oe(fwd, y_truth, S_NODES, edges, x_a, Sa, Se_of(fwd.m), **kw)
-    ck = str(tmp_path / "lm")
-    roe.gauss_newton_oe(fwd, y_truth, S_NODES, edges, x_a, Sa, Se_of(fwd.m), checkpoint_path=ck, **dict(kw, n_iter=3))
-    assert os.path.exists(f"{ck}_L16.ckpt.npz")
-    res = roe.gauss_newton_oe(fwd, y_truth, S_NODES, edges, x_a, Sa, Se_of(fwd.m), checkpoint_path=ck, **kw)
-    np.testing.assert_array_equal(ref.x, res.x)
 
 
 def test_newton_decrement_stop(fwd, y_truth, clim):
@@ -224,10 +202,13 @@ def test_layering_at_the_solution(fwd, y_truth, clim):
 def test_two_point_retrieval(fwd, y_truth, clim):
     """The truth is an adiabat: the two-point retrieval fits it, after a tau_bot pre-retrieval near the truth, and its
     solution carried onto a multi-point grid is the same profile."""
-    tau_pre, sigma = roe.retrieve_tau_bot(fwd, y_truth, Se_of(fwd.m), clim, S_NODES, EPS)
+    Se = Se_of(fwd.m)
+    tau_pre, sigma = roe.retrieve_tau_bot(fwd, y_truth, Se, clim, EPS)
     assert abs(tau_pre - TAU_BOT) < 1.0 and sigma > 0
-    res, tau0, _ = roe.retrieve_two_point(fwd, y_truth, Se_of(fwd.m), clim, eps=EPS, n_iter=10, lm=1e-2,
-                                          xtol=1e-4)
+    x_a, Sa = roe.make_climatology_prior(roe.TWO_POINT, clim)
+    x0 = roe.make_climatology_prior(roe.TWO_POINT, dict(clim, tau_bot_mean=tau_pre))[0]
+    res = roe.gauss_newton_oe(fwd, y_truth, roe.TWO_POINT, roe.choose_layering(fwd, x0, roe.TWO_POINT, Se, EPS), x_a,
+                              Sa, Se, eps=EPS, x0=x0, n_iter=10, lm=1e-2, xtol=1e-4)
     assert res.x.shape == (3,) and res.chi2 < 0.1 * fwd.m
     r_top, _, tau_bot = (float(np.ravel(v)[0]) for v in fwd.split(res.x, 1))
     np.testing.assert_allclose([r_top, tau_bot], [R_TOP, TAU_BOT], rtol=0.03)
@@ -239,14 +220,14 @@ def test_two_point_retrieval(fwd, y_truth, clim):
 def test_pool(fwd, clim):
     """The pool's reduced Jacobian equals the Jacobian of the retrieval on its nodes."""
     x2 = truth_state(roe.TWO_POINT)
-    pool = roe.candidate_pool(fwd, x2, roe.TWO_POINT, roe.resolution_candidates(roe.TWO_POINT, TAU_BOT), Se_of(fwd.m),
-                              0.01)                                     # Layered finely: the test is of the algebra
+    # Layered finely: the test is of the algebra
+    pool = roe.candidate_pool(fwd, x2, roe.resolution_candidates(TAU_BOT), Se_of(fwd.m), 0.01)
     assert pool.s[0] == 0.0 and pool.s[-1] == 1.0 and pool.K.shape == (fwd.m, pool.s.size + 1)
     sel = np.array([0, 2])
     K_direct = np.asarray(fwd.jacobian(roe.remap_state(fwd, x2, roe.TWO_POINT, pool.s[sel]), pool.s[sel],
                                        fine(pool.s[sel], TAU_BOT)))
     # Equal up to the layering, which differs between the pool's knots and the grid's
-    assert np.max(np.abs(roe.reduced_jacobian(pool, sel) - K_direct)) <= 2e-3 * np.max(np.abs(K_direct))
+    assert np.max(np.abs(pool.K @ roe.node_transform(pool, sel) - K_direct)) <= 2e-3 * np.max(np.abs(K_direct))
 
 
 @pytest.fixture(scope="module")
@@ -264,28 +245,28 @@ def test_hybrid(fwd4, clim):
     the top, r_e^5-linear between): the adiabat does not fire it; a 20 % C fires the insertion criterion alone; a 50 %
     C fires the chi2 gate. Greedy adds at each step the candidate that most raises the DOFS."""
     prior = lambda g: roe.make_climatology_prior(g, clim)
+    x_a, Sa = prior(roe.TWO_POINT)
     tau_c = 1.0
     r_c = (R_BASE ** 5 + (R_TOP ** 5 - R_BASE ** 5) * (1 - tau_c / TAU_BOT)) ** 0.2
     for drop, gate, rule2 in ((0.0, False, False), (0.2, False, True), (0.5, True, True)):
         s_c = np.array([0.0, tau_c / TAU_BOT])
         y = np.asarray(fwd4.forward(np.log([r_c * (1 - drop), r_c, R_BASE, TAU_BOT]), s_c, fine(s_c, TAU_BOT)))
         Se = np.diag((0.01 * y) ** 2)
-        res, _, _ = roe.retrieve_two_point(fwd4, y, Se, clim, eps=EPS, n_iter=12, lm=1e-2, xtol=2e-4,
-                                           cost_rtol=1e-4)
-        s_cand = roe.resolution_candidates(roe.TWO_POINT, float(np.exp(res.x[-1])))
-        pool = roe.candidate_pool(fwd4, res.x, roe.TWO_POINT, s_cand, Se, EPS)
+        res = roe.gauss_newton_oe(fwd4, y, roe.TWO_POINT, roe.choose_layering(fwd4, x_a, roe.TWO_POINT, Se, EPS), x_a,
+                                  Sa, Se, eps=EPS, n_iter=12, lm=1e-2, xtol=2e-4, cost_rtol=1e-4)
+        s_cand = roe.resolution_candidates(float(np.exp(res.x[-1])))
+        pool = roe.candidate_pool(fwd4, res.x, s_cand, Se, EPS)
         test = roe.hybrid_test(pool, s_cand, y, res.Fx, Se, prior, 3, False)
         assert (test["gate"], test["rule2"], test["fire"]) == (gate, rule2, gate or rule2), (drop, test)
 
-    sel, info = roe.greedy_nodes(pool, Se, prior)
-    F = pool.K.T @ np.linalg.solve(Se, pool.K)
-    dofs = lambda s: roe._dofs(roe.node_transform(pool, s).T @ F @ roe.node_transform(pool, s), prior(pool.s[s])[1])
+    sel, info = roe.greedy_nodes(pool, Se, prior, 0.5)
+    dofs = lambda s: roe.posterior_diagnostics(pool.K @ roe.node_transform(pool, s), prior(pool.s[s])[1], Se).dofs
     assert sel[0] == 0 and sel.size > 1 and len(info["gains"]) == sel.size - 1
     for step in range(1, len(info["order"])):
         before = sorted(info["order"][:step])
         best = max((j for j in range(1, pool.s.size - 1) if j not in before), key=lambda j: dofs(sorted(before + [j])))
         assert info["order"][step] == best
-        assert abs(info["gains"][step - 1] - (dofs(sorted(before + [best])) - dofs(before))) < 1e-12
+        assert abs(info["gains"][step - 1] - (dofs(sorted(before + [best])) - dofs(before))) < 1e-10
 
 
 def test_curvature_penalty(fwd, y_truth, clim):
@@ -323,7 +304,6 @@ def test_best_fit_adiabatic():
 
 def test_release_compiled(fwd, y_truth):
     fwd.release_compiled()
-    assert fwd._fwd_jit is None and fwd._jac_jit is None
     np.testing.assert_allclose(np.asarray(fwd.forward(truth_state(), S_NODES, fine(S_NODES, TAU_BOT))), y_truth,
                                rtol=1e-12)
 
@@ -345,29 +325,42 @@ def test_truth_bundle(tmp_path):
     assert clim["n"] == 1 and clim["flights"] == ["RF01"]
 
 
-def test_noise_models():
-    nb, nv = 3, 4
-    y = np.random.default_rng(2).uniform(0.05, 0.6, nb * nv)
-    np.testing.assert_allclose(nm.independent().Se(y), np.diag((0.02 * y) ** 2 + 1e-6))
-    m = nm.band_calibrated(k_band=0.02, k_rand=0.005, floor=1e-3)
-    Se = m.Se(y, n_bands=nb)
-    np.testing.assert_allclose(Se, Se.T)
-    assert np.all(np.linalg.eigvalsh(Se) > 0)
-    np.testing.assert_allclose(np.sqrt(np.diag(Se)), m.sigma(y))
-    b, _ = nm.band_major_layout(y.size, nb)
-    same_band = b[:, None] == b[None, :]
-    off = ~np.eye(y.size, dtype=bool)
-    np.testing.assert_allclose(Se[off & same_band], (0.02 ** 2 * np.outer(y, y))[off & same_band])
-    assert np.all(Se[~same_band] == 0.0)
-    with pytest.raises(ValueError):
-        m.Se(y)
-    assert np.isclose(m.cov(np.array([0.3, 0.3]), band=[0, 0], view=[1, 1])[0, 1], (0.02 * 0.3) ** 2)
-    assert nm.from_spec("band") == m and nm.from_spec("band:0.03:0.01").k_band == 0.03
-    assert nm.from_spec("independent:0.02") == nm.independent()
-    with pytest.raises(ValueError):
-        nm.from_spec("gaussian")
-    np.testing.assert_allclose(m.sigma_independent(y), np.sqrt((0.005 * y) ** 2 + 1e-6))
-    t3 = nm.three_level()
-    S3 = t3.Se(y, n_bands=nb)
-    assert np.all(np.linalg.eigvalsh(S3) > 0) and np.all(S3 > 0)
-    np.testing.assert_allclose(S3[0, nv], (t3.k_all ** 2 + t3.k_view ** 2) * y[0] * y[nv])
+def test_noise():
+    """The covariance is that of the draws: correlated within a band only."""
+    y = np.random.default_rng(2).uniform(0.05, 0.6, 4 * oc.NB)
+    e = np.array([oc.add_noise(y, seed) - y for seed in range(20000)])
+    np.testing.assert_allclose(e.T @ e / len(e) / np.outer(y, y), oc.noise_covariance(y) / np.outer(y, y), atol=3e-5)
+
+
+def test_analysis(tmp_path, monkeypatch):
+    """`scripts/retrieval_analysis.py`: the LWP formula against its limits and a dense integral, and every metric on a
+    synthetic sidecar."""
+    monkeypatch.syspath_prepend(Path(__file__).resolve().parents[1] / "scripts")
+    import retrieval_analysis as ra
+    lwp = ra.lwp_piecewise_adiabatic
+    assert abs(lwp([10.0, 1e-3], [0.0, 1.0], 20.0) - 5 / 9 * 20 * 10) < 1e-2               # (5/9) tau r_top
+    assert abs(lwp([8.0, 8.0], [0.0, 1.0], 15.0) - 2 / 3 * 8 * 15) < 1e-9
+    s = np.linspace(0.0, 1.0, 4001)
+    re = (6.0 ** 5 + (11.0 ** 5 - 6.0 ** 5) * (1 - s)) ** 0.2
+    assert abs(lwp([11.0, 6.0], [0.0, 1.0], 12.0) - 2 / 3 * np.trapezoid(re, 12 * s)) < 1e-6
+    k, tb = 4, 12.0
+    s_grid, re_nodes, r_base = np.linspace(0.0, 0.75, k), np.array([11.0, 10.0, 8.5, 7.0]), 6.0
+    s_dense = np.linspace(0, 1, 50)
+    re_dense = np.interp(s_dense, np.append(s_grid, 1.0), np.append(re_nodes, r_base) ** 5) ** 0.2
+    truth_tau = np.linspace(0, tb, 61)                    # The nodes are samples
+    truth_re = np.interp(truth_tau / tb, np.append(s_grid, 1.0), np.append(re_nodes, r_base) ** 5) ** 0.2 + 0.3
+    x = np.log(np.r_[re_nodes, r_base, tb])
+    sc = dict(index=13, flight="RF13", config="A", k=k, s_grid=s_grid, tau_bot_ret=tb, truth_tau_bot=tb,
+              r_base_ret=r_base, re_nodes_ret=re_nodes, x_hat_log=x, x_a_log=x + 0.1,
+              S_hat_log=np.diag(np.r_[np.full(k, 0.01), 0.04, 1e-4]), s_dense=s_dense, re_ours_dense=re_dense,
+              re_truth_dense=np.interp(s_dense, truth_tau / tb, truth_re), re_adia_dense=re_dense,
+              truth_tau=truth_tau, truth_re=truth_re, truth_lwc=np.linspace(0.35, 0.0, 61),
+              truth_altitude=np.linspace(1200, 900, 61), truth_r_base=r_base + 0.3, converged=True, n_gn=6,
+              chi2_red=0.9, layering_error=0.05, dofs=2.7, sic=9.0,
+              A_log=np.diag([0.7, 0.4, 0.3, 0.2, 0.1, 1.0]))
+    np.savez(tmp_path / "13_A.npz", **sc)
+    row = ra.run(tmp_path, "*_A.npz", None)[0][0]
+    assert abs(row["lwp_ours"] - 2 / 3 * np.trapezoid(re_dense, tb * s_dense)) < 0.02 * row["lwp_ours"]
+    assert row["d_w1"] == 0.0 and not row["re_max_edge"] and np.isfinite(row["d2_adia_min"])
+    # The truth is 0.3 um above the estimate at every node: d2_re = sum (0.3 / (0.1 r_e))^2
+    assert abs(row["d2_re"] / np.sum((0.3 / (0.1 * re_nodes)) ** 2) - 1) < 1e-9

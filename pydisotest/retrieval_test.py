@@ -71,7 +71,8 @@ def resolve(out_dir):
     def check(i):
         z = np.load(out_dir / f"{i}_A.npz")
         fine = roe.gauss_newton_oe(fwd, z["y"], z["s_grid"], layers.halved(layers.halved(z["s_edges"])), z["x_a_log"],
-                                   z["Sa_log"], z["Se"], eps=np.inf, x0=z["x_hat_log"], **rc.rw.TIGHT)
+                                   z["Sa_log"], oc.noise_covariance(z["y"]), eps=np.inf, x0=z["x_hat_log"],
+                                   **rc.rw.TIGHT)
         d = fine.x - z["x_hat_log"]
         distance = float(np.sqrt(d @ np.linalg.solve(roe.posterior_diagnostics(fine.K, fine.Sa, fine.Se).S_hat, d)))
         assert distance <= oc.LAYER_EPS * (1 + 2 / 3), (i, distance)

@@ -38,10 +38,11 @@ def _asso_leg_recurrence_coeffs(NFourier, NLeg):
     return c1[:, :, None], c2[:, :, None], diag_factors[:, None], first_step[:, None]
 
 
-def _asso_leg_table_by_offset(x, NFourier, NLeg):
+def _asso_leg_table_by_offset(x, NFourier, NLeg, unroll):
     """Table of the normalized associated Legendre functions of section 3.3.2, with the Condon-Shortley phase
     like `scipy.special.lpmv`, for all orders m < NFourier and degrees l < NLeg, built in a single pass by their
-    recurrences (a `lax.scan` over the degree, vectorized over the orders and `x`, which may be traced).
+    recurrences (a `lax.scan` over the degree, vectorized over the orders and `x`, which may be traced). `unroll` is the
+    number of degrees per iteration of the loop: on a GPU each iteration launches its own kernels.
 
     Returns
     -------
@@ -64,7 +65,7 @@ def _asso_leg_table_by_offset(x, NFourier, NLeg):
         table_r = c1_r * x * table_rm1 - c2_r * table_rm2
         return (table_rm1, table_r), table_r
 
-    _, table_rest = lax.scan(step, (table_0, table_1), (c1[2:], c2[2:]))             # (NLeg - 2, NFourier, Nx)
+    _, table_rest = lax.scan(step, (table_0, table_1), (c1[2:], c2[2:]), unroll=unroll)  # (NLeg - 2, NFourier, Nx)
     table = jnp.concatenate([table_0[None], table_1[None], table_rest], axis=0)
     return jnp.transpose(table, (1, 0, 2))
 
@@ -185,9 +186,9 @@ def _gen_and_part_sols_kernel(
     G_inv_mu_inv_0 = jnp.broadcast_to(K_trivial, (NLayers, NQuad)) if there_is_iso_source else None  # `G_trivial` is its own inverse
 
     if there_is_beam_source:
-        asso_leg_table = _asso_leg_table_by_offset(jnp.append(mu_arr_pos, -mu0), NFourier, NLeg)
+        asso_leg_table = _asso_leg_table_by_offset(jnp.append(mu_arr_pos, -mu0), NFourier, NLeg, 1)
     else:
-        asso_leg_table = _asso_leg_table_by_offset(mu_arr_pos, NFourier, NLeg)
+        asso_leg_table = _asso_leg_table_by_offset(mu_arr_pos, NFourier, NLeg, 1)
     # --------------------------------------------------------------------------------------------------------------------------
 
     # Row r of mode m has degree m + r. The degrees beyond NLeg - 1 are clamped to NLeg - 1;
@@ -237,9 +238,7 @@ def _gen_and_part_sols_kernel(
         diagnostics["not_positive_definite"] = jnp.any(ns & jnp.any(jnp.isnan(L), axis=(-2, -1)))
         diagnostics["nonpositive_K_squared"] = jnp.any(ns[:, :, None] & (K_squared_arr <= 0))
 
-        # Eigenvalues arranged negative then positive
         K_arr_pos = jnp.sqrt(K_squared_arr)
-        K_arr = jnp.concatenate((-K_arr_pos, K_arr_pos), axis=-1)
 
         # Build eigenvector matrix from four blocks
         eigenvecs_GmG_arr = eigenvecs_GmG_arr / 2
@@ -254,7 +253,6 @@ def _gen_and_part_sols_kernel(
             axis=-2,
         )                                                                                        # (S, NLayers, NQuad, NQuad)
         G_collect = G_collect.at[:S].set(jnp.where(ns[:, :, None, None], G_scat, G_trivial))
-        K_collect = K_collect.at[:S].set(jnp.where(ns[:, :, None], K_arr, K_trivial))
         if there_is_iso_source:
             # One N x N solve instead of the inverse of G; refer to the note for developers at the end of section 3.5.1
             h = jnp.linalg.solve(eigenvecs_GmG_arr[0], M_inv[:, None])[..., 0] / 2                    # (NLayers, N)
@@ -281,7 +279,6 @@ def _gen_and_part_sols_kernel(
             K_arr_pos = jnp.where(
                 jnp.abs(K_minus_inv_mu0) < _RESONANCE_SHIFT, inv_mu0_arr + jnp.copysign(_RESONANCE_SHIFT, K_minus_inv_mu0), K_arr_pos
             )
-            K_collect = K_collect.at[:S].set(jnp.where(ns[:, :, None], jnp.concatenate((-K_arr_pos, K_arr_pos), axis=-1), K_trivial))
             # G^-1 X from the N x N matrices `eigenvecs_GpG` and `eigenvecs_GmG` of section 3.4, then G times it in blocks
             s = jnp.linalg.solve(eigenvecs_GpG_arr, X_sum[..., None])[..., 0]
             d = jnp.linalg.solve(eigenvecs_GmG_arr, X_diff[..., None])[..., 0]
@@ -291,6 +288,8 @@ def _gen_and_part_sols_kernel(
             B_scat = jnp.concatenate([(p - q) / 2, (p + q) / 2], axis=-1)                        # (S, NLayers, NQuad)
             B_collect = B_collect.at[:S].set(jnp.where(ns[:, :, None], B_scat, 0))
             # --------------------------------------------------------------------------------------------------------------------------
+        # Eigenvalues arranged negative then positive
+        K_collect = K_collect.at[:S].set(jnp.where(ns[:, :, None], jnp.concatenate((-K_arr_pos, K_arr_pos), axis=-1), K_trivial))
 
     outputs = (
         G_collect,

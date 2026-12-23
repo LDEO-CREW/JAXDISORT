@@ -31,5 +31,6 @@ PYTHONPATH=src ~/.venvs/jaxdisort/bin/python scripts/retrieval_campaign.py <out_
 
 ## Conventions
 - Comments cite `RETRIEVAL.md` sections by name; no history notes.
-- The solver is `main`'s: fix it on `main` (and `f32`), then merge `main` into this branch.
+- The solver is `main`'s. Make a change to it on each branch (`main`, `f32`, `retrieval`) separately; never merge `main`
+  into this one.
 - A change to numerical behaviour needs a verification test.

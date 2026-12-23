@@ -18,7 +18,7 @@ that are not obvious with their reasons, and the numbers behind them.
 ## Error model
 
 S_ε = diag((k_rand ρ)² + floor²) + k_band² ρρᵀ ∘ [same band], with k_band = 2 %, k_rand = 0.5 %, floor 0.001 in
-reflectance (`noise_model.band_calibrated`).
+reflectance (`osse_config.noise_covariance`).
 
 - The 2 % is a calibration (gain) error, common to every view of a band and independent between bands. A gain error
   does not average down over views. Under an independent 2 % error, 80 % of the 24-view gain in DOFS was averaging:
@@ -39,9 +39,8 @@ reflectance (`noise_model.band_calibrated`).
   not 2 %.
 - It is instrument error only, the OSSE's baseline. Forward-model error terms (3D effects, inhomogeneity, gases,
   streams) are a separate, labelled experiment.
-- An alternative with a common term (3 % common + 1 % per band + 1 % per view + 0.5 %; `noise_model.three_level`) makes
-  the bands 90 % correlated. It is not used, because it credits the retrieval with precise band ratios across
-  detector technologies.
+- An alternative with a common term (3 % common + 1 % per band + 1 % per view + 0.5 %) makes the bands 90 % correlated.
+  It is not used, because it credits the retrieval with precise band ratios across detector technologies.
 - **v_e.** The optics assume v_e = 0.029, the median over the 125 profiles of the v_e measured at each profile's top
   sample: a remote sensor's v_e signal (glory, cloudbow) comes from about the top optical depth.
   - Each CDP sample gives r_e = M₃/M₂ and v_e = M₄M₂/M₃² − 1 (Hansen and Travis 1974), with M_k = Σ N_bin r_bin^k over
@@ -49,7 +48,7 @@ reflectance (`noise_model.band_calibrated`).
   - A mismatched truth uses 0.037, the median over profiles of the constant v_e that closes each profile's LWP. The
     truth's τ takes N_c r_e² for the second moment, which overstates M₂ by 1/C, with C = M₂/(M₀r_e²) =
     (1 − v_e)(1 − 2v_e) for a gamma distribution. So (2/3)∫r_e dτ · C = ∫LWC dz, and each profile's constant is
-    v_e = (3 − √(1 + 8C))/4, with C the ratio of its in-situ ∫LWC dz to (2/3)∫r_e dτ.
+    v_e = (3 − √(1 + 8C))/4, with C the ratio of its in-situ ∫LWC dz to (2/3)∫r_e dτ (`vocals_io.zero_bias_veff`).
 - **The v_e error term** (Rodgers' parameter error): S_ε += σ_ve² K_ve K_veᵀ, σ_ve = 0.017 (1.48 MAD of cloud-top
   v_e), K_ve the difference between the reflectances with the v_e 0.046 and 0.029 tables divided by 0.017, computed
   once at the climatological adiabat with the pre-retrieved τ_bot. With 24 views at 48 streams:
@@ -64,21 +63,10 @@ reflectance (`noise_model.band_calibrated`).
   top along each view, by integration of the source function, with delta-M scaling and the Nakajima–Tanaka
   corrections. The TMS correction makes the single scattering exact, by the full phase function, whatever the number
   of Fourier modes; the IMS correction acts on the downward field and does not enter.
-- **64 streams**, 32 Fourier modes in every band. The stream count is the largest forward-model error left.
-  - Judged by the bias it puts into the answers, in posterior σ under the instrument-only S_ε: a median 0.26, at
-    most 0.59 (below). The MODIS Collection 6 cloud tables use 64 streams too; benchmark calculations use 360–720
-    (`LAYERING_AND_STREAMS.md`, section 4).
-  - Against the truths (OSSE discipline), over the 125 profiles at the 32 views: a median 2.2 noise units (at most
-    3.7), 0.07 % rms in radiance (a profile's worst point: a median 0.24 %, at most 0.62 %), each measurement within
-    0.82 of its independent noise. It is largest in
-    thin clouds, the non-absorbing bands and at scattering angles of 160–175°: multiple scattering near backscatter,
-    which TMS does not correct.
-  - Linearized, it biases the 12 test answers by a median 0.26 posterior σ (at most 0.59; 0.18 and 0.37 with 8 of the
-    views), adding 3 % to the root-mean-square error next to the noise (16 % at 0.59σ). On an earlier 21-view set,
-    48 streams gave 0.19 (0.79) and 96 streams 0.08 (0.17); with the 3 views within 3° of backscatter, 48 streams
-    gave up to 3.1σ.
-- With the TMS term above, 32 modes are within 0.003 noise units of 64 (24: 0.12; 16: 0.78; realistic states, 32
-  views).
+- **64 streams**, 32 Fourier modes in every band (`PORT_NOTES.md`, *Streams, Fourier modes and views*). The stream
+  count is the largest forward-model error left: it biases the 12 test answers by a median 0.26 posterior σ (at most
+  0.59) under the instrument-only S_ε, which adds 3 % to the root-mean-square error next to the noise. It is largest
+  near backscatter, in the multiple scattering, which TMS does not correct.
 - **1536 phase-function moments** (projected with 4096 Gauss–Legendre nodes) feed TMS. The reconstructed phase
   function must be positive and converged at the largest size parameter, including the size distribution's tail: at
   0.55 µm and r_e 25 µm it is positive from about 768 moments and converged by about 1024.
@@ -87,22 +75,19 @@ reflectance (`noise_model.band_calibrated`).
   - One fixed radius quadrature of 4096 radii up to 3 r_e,max serves every r_e. A grid that moved with r_e turned
     Mie resonances into noise in the derivatives that was correlated with r_e.
   - Linear interpolation in r_e: the gradient is the table's slope.
-- **Layering** (`layers`, `retrieval_oe.choose_layering`). The profile is continuous and DO needs homogeneous layers.
+- **Layering** (`layers`, `retrieval_oe.choose_layering`; the alternatives measured: `PORT_NOTES.md`, *Layering*). The
+  profile is continuous and DO needs homogeneous layers.
   - Every knot (node and base) is a layer edge. Between knots, edges lie at equal steps of ln(0.35 + 0.55τ), so each
     layer spans the same share of a depth-resolution width (Node selection), and each knot interval gets at least one
     layer. Of intervals due equal shares, which the candidates' even spacing makes common, the upper gets the odd layer.
-    One layer count meeting ε = 0.1 on 110 retrieval states was 48 this way, against 65 with edges at
-    τ_bot·u².
-  - A layer carries the averages of ω and ωχ_ℓ over 2 Gauss points. The midpoint alone needed 1.3–2× the layers; 3
-    points gained nothing.
+  - A layer carries the averages of ω and ωχ_ℓ over 2 Gauss points.
   - The error estimate (4/3)‖S_ε^(-1/2)(y_L − y_2L)‖₂, every layer halved in y_2L, tracks the true error (ratio
     0.98–1.01, 5th–95th percentile). For a good fit it bounds the bias in posterior σ in every direction, to first
     order (|aᵀΔx|/σ_a ≤ ‖S_ε^(-1/2) δy‖₂). A poor fit adds the Jacobian's layering error times the residual (up to 4×
     the estimate at χ² 21–64), so each stage's answer is checked in full,
     (4/3)‖Ŝ^(1/2)(K_2ᵀS_ε⁻¹r_2 − KᵀS_ε⁻¹r)‖₂ ≤ ε (`layering_shift`).
-  - **ε = 0.1** posterior σ: the bias adds at most 1 % to the error variance (0.5 % to the root-mean-square error).
-    In radiance it is 0.002–0.04 % (spread over the 288 measurements, or in one), far below the 0.1–1 % that matters
-    in operations, where 3D effects, inhomogeneity and gas assumptions dominate.
+  - **ε = 0.1** posterior σ: the bias adds at most 1 % to the error variance, and in radiance it is far below what
+    matters in operations, where 3D effects, inhomogeneity and gas assumptions dominate.
   - **The corrected forward** G(L) = F₆₄(L) + F₁₆(4L) − F₁₆(L): the 64-stream reflectances on L layers plus the
     layering correction of a 16-stream model, its reflectances on every layer halved twice less those on the L layers.
     Layering and stream errors separate: the 16-stream layering error is that of 64 streams to about 10 %, so G errs
@@ -165,12 +150,13 @@ reflectance (`noise_model.band_calibrated`).
       at natural variability, 94 % at 2 widths).
     - Natural variability gives the best answers on the real profiles because it describes them: the prior to use where the
       population is trusted, at the price of kinks.
-- **Uninformative** (`flat_prior`): σ 10 in the log state on the nodes and τ_bot, the climatology on r_base alone.
+- **An uninformative prior** (σ 10 in the log state on the nodes and τ_bot, the climatology on r_base alone) would only
+  mean a larger uncertainty.
   - The radiances determine the knots above the veiled core and its interface (data-only σ 0.25–0.9 µm, against the
     climatology's 1.3–3.1), but not r_base where τ_bot ≥ 10 (6–35 µm).
   - The LWP's σ is then the climatological prior's within 15 % on 10 of the 12 test profiles; on the other two the
     prior's correlation narrows it 1.5–2×.
-  - Greedy scores against the uncorrelated climatology: under a flat prior every node is data-determined.
+  - Greedy could not score against it: every node would be data-determined.
 
 ## Estimation
 
@@ -179,11 +165,9 @@ reflectance (`noise_model.band_calibrated`).
     retrievals.
   - A rejected step doubles the damping, then quadruples it, and so on. An accepted step eases it by Nielsen's
     gain-ratio rule.
-- Stops: no step lowers J; J falls by less than 1 %; the step is below 2e-3 relative; 12 iterations. Each retrieval
-  then continues to a tight stop, so that results do not depend on where the optimizer stopped: the Newton decrement
-  √(gᵀH⁻¹g), the distance to the minimum of the quadratic model in posterior σ, at most ε/3 = 0.033 (or 50
-  iterations: one profile, 92, needs 31, along a valley where J has almost no curvature and Gauss–Newton steps are
-  short).
+- Stops: no step lowers J; the Newton decrement √(gᵀH⁻¹g), the distance to the minimum of the quadratic model in
+  posterior σ, is at most ε/3 = 0.033, so that results do not depend on where the optimizer stopped; or 50 iterations
+  (one profile, 92, needs 32, along a valley where J has almost no curvature and Gauss–Newton steps are short).
 - **τ_bot pre-retrieval.** With r_e pinned to the climatological adiabat (σ 0.1 µm), 4 damped iterations estimate
   τ_bot, which sets where the retrieval starts. Started from the climatological τ_bot, 3 of 125 profiles fell into
   wrong minima.
@@ -227,7 +211,7 @@ the measurement does not reject it, and fewer zigzags.
     reach grows with the logarithm of the signal.
 - **The pool.** At the two-point solution: its knots, the candidates, the core's knots and the base, with one
   forward-mode Jacobian (one tangent per node). Inserting a knot on an r_e⁵-linear segment leaves the profile unchanged,
-  so the Jacobian of the retrieval on any subset of the pool is the pool's times a matrix (`reduced_jacobian`): grids
+  so the Jacobian of the retrieval on any subset of the pool is the pool's times a matrix (`node_transform`): grids
   are compared without further solves.
 - **The candidates**: the lattice u(0) + k/2, k ≥ 1 (two per width), down to a step above τ_I, so that no two
   knots lie within half a width. **The core's knots**: τ_I and, below it, one per width down to one width above the
@@ -258,8 +242,9 @@ the measurement does not reject it, and fewer zigzags.
   - two candidates per width come within 0.1 DOFS of eight (median 0.00); candidates inside the top width (τ 0.05, 0.1
     and 0.2) were never needed;
   - under every prior, at most one node is chosen past τ_I; uncorrelated, it lands at 7.5–8.0, at the interface;
-  - the core's knots are 0.6–0.75 (the interface), 0.45–0.64 and 0.32–0.41 data-determined: the veil sets in
-    gradually. At half a width the added knots are 0.2–0.3 data-determined and add at most 0.04 DOFS;
+  - the core's knots are 0.6–0.75 (the interface), 0.45–0.64 and 0.32–0.41 data-determined (the averaging kernel's
+    diagonal): the veil sets in gradually. At half a width the added knots are 0.2–0.3 data-determined and add at
+    most 0.04 DOFS;
   - a candidate within a step of τ_I paired with it in 4 of the 11 thick real profiles (0.1–0.2 widths apart), a knot
     that moved no answer by more than 0.1 in Ŵ₁;
   - greedy starts from the top, not from the interface: forced first, the interface left a single knot above it in
@@ -294,17 +279,13 @@ the measurement does not reject it, and fewer zigzags.
   4, 4 at 15 and above), the deepest at a median 0.28 τ_bot. On the earlier pool they represented the truth 2–3× worse
   than the best mesh with the same number of nodes, yet retrieved it better, because their nodes go where the data pin
   the values.
-- **No re-meshing.** Re-selecting nodes at the multi-point solution and retrieving again moved C-shape retrievals by
-  a median 7–9 posterior σ, reached a fixed point within 3 passes in only 4–7 of 32, improved Ŵ₁ in about half of
-  them (median ratio 0.89 noise-free, 2.15 noisy) and cost 0.5–0.6 of the pipeline per pass. Greedy linearized at the
-  truth retrieved no better (1.05–1.11): the selection is nonlinear in the state, but re-meshing does not turn that
-  into better retrievals.
+- **No re-meshing.** The selection depends on where it is linearized, but selecting the nodes again at the multi-point
+  solution, or even at the truth, does not give better retrievals (`PORT_NOTES.md`, *Re-meshing*).
 
 ## Posterior and metrics
 
-- Rodgers' posterior: Ŝ, the averaging kernels A, DOFS = tr A, SIC = ½ log₂ |S_a|/|Ŝ| (bits), and each element's
-  data fraction 1 − Ŝ_ii/S_a,ii. DOFS counts constrained directions, SIC how sharply they are constrained; report
-  both.
+- Rodgers' posterior: Ŝ, the averaging kernels A, DOFS = tr A and SIC = ½ log₂ |S_a|/|Ŝ| (bits). DOFS counts
+  constrained directions, SIC how sharply they are constrained; report both.
 - **Ŵ₁**, the profile-shape error. The 1-Wasserstein distance between r_e-mass densities p(τ) ∝ r_e(τ) over absolute
   optical depth, on [0, the larger τ_bot], so that a τ_bot error counts; ×100/τ_bot of the truth.
   - It compares integrated distributions, so a smooth retrieval is not penalized for the in-situ jaggedness that no
@@ -322,24 +303,17 @@ the measurement does not reject it, and fewer zigzags.
 
 ## OSSE discipline
 
-- **Truth radiances**: discrete ordinates through each in-situ profile, every sample a knot, at 64 streams and 32
-  Fourier modes uncorrected, from the depth-resolution layering (Forward) with every layer halved until the error
-  estimate of the coarser of the last two layerings is at most 0.01; plus the stream correction, the reflectances at
-  256 streams and 96 Fourier modes less those at 64 and 32, at the start layering; plus, where 256 streams still
-  truncate the phase function (truncation fraction above 1e-6), the reflectances at 512 or 1024 streams less those at
-  256, on 4 layers (`generate_osse_radiances.py`). They are computed once.
+- **Truth radiances**: discrete ordinates through each in-situ profile, every sample a knot, converged in layers and
+  streams (`generate_osse_radiances.py` gives the recipe). They are computed once.
   - The truths do not share the retrieval's stream count, or the OSSE would hide its largest forward-model error.
-  - Their own errors are negligible against the retrieval's 64-stream error (a median 2.2 noise units): composing the
-    stream correction at the start layering errs by at most 0.0012 noise units (computed directly at 256 streams and the
-    converged layering on three profiles; `PORT_NOTES.md` on a fourth), its resolved part on 4 layers by at most 0.0003.
+  - Their own errors are negligible against that error (`PORT_NOTES.md`, *Truth radiances*).
 - **Signature gating.** A cache records the fingerprint of everything that defines what its radiances mean
   (`osse_config.signature`), and a run refuses a cache made under another. How accurately they were computed is an
   accuracy tag, not part of the fingerprint.
 - **Leak-free priors.** Priors and first guesses see only leave-one-flight-out statistics. The truth enters only as
   the definition of the synthetic world.
 - **Resumable runs.** Each stage is written atomically and keyed on everything it depends on; a stage written under
-  another configuration is recomputed. Each LM run checkpoints every iteration; an interrupted and resumed run equals an
-  uninterrupted one bit for bit.
+  another configuration is recomputed, and an interrupted one starts over.
 
 ## Campaigns
 

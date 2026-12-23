@@ -91,10 +91,6 @@ class BatchedForward(roe.RetrievalForward):
         q = np.exp(x)
         return self._evaluate("reflectances", q[:-1], np.append(s_nodes, 1.0), q[-1], s_edges, [()]).reshape(-1)
 
-    def jacobian(self, x, s_nodes, s_edges):
-        q = np.exp(x)
-        return self.pool_jacobian(q[:-1], np.append(s_nodes, 1.0), q[-1], s_edges) * q
-
     def pool_jacobian(self, re_vals, s_pool, tau_bot, s_edges):
         cols = np.append(np.arange(len(s_pool)), KNOTS)                         # Of the padded q
         rows = np.append(cols, np.full(-cols.size % COLUMNS, -1)).reshape(-1, COLUMNS)          # -1: a zero tangent
@@ -119,6 +115,5 @@ def main(out_dir, indices):
 
 if __name__ == "__main__":
     profiles = vio.load_all_profiles(oc.VOCALS_DATA)
-    usable = [i for i, p in enumerate(profiles) if p is not None and p.tau.size >= 5
-              and rw.TAU_BOT_OK[0] <= p.tau_bot <= rw.TAU_BOT_OK[1]]
+    usable = [i for i, p in enumerate(profiles) if p.usable]
     main(Path(sys.argv[1]), [int(a) for a in sys.argv[2:]] or usable)

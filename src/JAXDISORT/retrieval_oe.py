@@ -4,8 +4,6 @@ reflectances at the top of the atmosphere (`docs/RETRIEVAL.md`).
 The forward model is `RetrievalForward` (discrete ordinates by `jaxdisort`, with the layering of `layers`); the
 estimation, node selection and posterior diagnostics are NumPy on the host.
 """
-import os
-import tempfile
 from dataclasses import dataclass, field
 from math import pi
 
@@ -74,7 +72,8 @@ class RetrievalForward:
         self.reset_jits()
 
     def reset_jits(self):
-        self._fwd_jit = self._jac_jit = self._pool_jit = None
+        self._fwd_jit = jax.jit(self._forward_raw)
+        self._pool_jit = jax.jit(jax.jacfwd(lambda q, s_knots, *args: self._reflectance(s_knots, q[:-1], q[-1], *args)))
 
     def release_compiled(self):
         """Drops the compiled functions and the machine code JAX holds for them, for the whole process, and returns
@@ -155,39 +154,19 @@ class RetrievalForward:
 
     def forward(self, x, s_nodes, s_edges):
         """The reflectances at the log state ``x`` on the grid ``s_nodes`` and the layer edges ``s_edges``."""
-        if self._fwd_jit is None:
-            self._fwd_jit = jax.jit(self._forward_raw)
         return self._fwd_jit(jnp.asarray(x, float), jnp.asarray(s_nodes, float), jnp.asarray(s_edges), self._omega,
                              self._leg)
 
     def jacobian(self, x, s_nodes, s_edges):
         """d forward / d x (m x p), in forward mode."""
-        if self._jac_jit is None:
-            self._jac_jit = jax.jit(jax.jacfwd(self._forward_raw))
-        return self._jac_jit(jnp.asarray(x, float), jnp.asarray(s_nodes, float), jnp.asarray(s_edges), self._omega,
-                             self._leg)
+        q = np.exp(x)
+        return self.pool_jacobian(q[:-1], np.append(s_nodes, 1.0), q[-1], s_edges) * q
 
-    def pool_jacobian(self, re_vals, s_pool, tau_bot, s_edges, chunk=32):
+    def pool_jacobian(self, re_vals, s_pool, tau_bot, s_edges):
         """``[d y / d r_e(s_pool), d y / d tau_bot]`` (m x (P + 1), physical units) of the profile with knots at every
-        ``s_pool`` (ascending from 0 to 1) and the values ``re_vals``, on the layer edges ``s_edges``. The columns are
-        computed ``chunk`` at a time: a forward-mode pass carries one tangent solve per column, so its memory grows with
-        the number of columns."""
-        if self._pool_jit is None:
-            def columns(q, E, s_knots, s_edges, omega_tables, leg_tables):
-                f = lambda v: self._reflectance(s_knots, v[:-1], v[-1], s_edges, omega_tables, leg_tables)
-                return jax.vmap(lambda e: jax.jvp(f, (q,), (e,))[1])(E)
-            self._pool_jit = jax.jit(columns)
-        z = jnp.append(jnp.asarray(re_vals, float), tau_bot)
-        s_edges = jnp.asarray(s_edges)
-        n = int(z.shape[0])
-        chunk = -(-n // -(-n // chunk))                                   # Equal chunks of at most `chunk` columns
-        cols = []
-        for i in range(0, n, chunk):
-            E = np.zeros((chunk, n))                                       # The last chunk is zero-padded
-            E[:min(chunk, n - i)] = np.eye(n)[i:i + chunk]
-            cols.append(np.asarray(self._pool_jit(z, jnp.asarray(E), jnp.asarray(s_pool, float), s_edges, self._omega,
-                                                  self._leg))[:n - i])
-        return np.concatenate(cols).T
+        ``s_pool`` (ascending from 0 to 1) and the values ``re_vals``, on the layer edges ``s_edges``."""
+        return np.asarray(self._pool_jit(jnp.append(jnp.asarray(re_vals, float), tau_bot), jnp.asarray(s_pool, float),
+                                         jnp.asarray(s_edges), self._omega, self._leg))
 
 
 MIN_LAYERS = 8                 # the coarsest layering
@@ -237,17 +216,6 @@ def make_climatology_prior(s_nodes, clim, corr_length=None, res_tau_bot=None):
                         res_tau_bot)
 
 
-FLAT_SIGMA = 10.0              # standard deviation of an uninformative element of the log state
-
-
-def flat_prior(s_nodes, clim):
-    """Uninformative on the nodes and tau_bot (standard deviation `FLAT_SIGMA` in the log state), the climatological
-    prior on r_base alone: the radiances do not reach the base of a thick cloud (`docs/RETRIEVAL.md`, section Prior).
-    Returns ``(x_a, Sa)``."""
-    x_a, Sa = make_climatology_prior(s_nodes, clim, 0.0)
-    return x_a, np.diag(np.r_[np.full(len(s_nodes), FLAT_SIGMA ** 2), Sa[-2, -2], FLAT_SIGMA ** 2])
-
-
 # ============================================================================
 # 3. Estimation (section Estimation)
 # ============================================================================
@@ -271,26 +239,6 @@ class OEResult:
         """The data misfit ``(y - F)^T Se^-1 (y - F)``, not divided by the number of measurements."""
         r = np.asarray(self.y, float) - np.asarray(self.Fx, float)
         return float(r @ np.linalg.solve(np.asarray(self.Se, float), r))
-
-
-def _save_gn_checkpoint(path, x, lm_cur, history, it_done, converged):
-    """Writes ``(x, lm_cur, history, it_done, converged)`` atomically (temporary file, then rename)."""
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".ckpt.tmp")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            np.savez(f, x=np.asarray(x, float), lm_cur=float(lm_cur), history=np.asarray(history, float),
-                     it_done=int(it_done), converged=bool(converged))
-        os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-        raise
-
-
-def _load_gn_checkpoint(path):
-    d = np.load(path)
-    return (np.asarray(d["x"], float), float(d["lm_cur"]), [float(v) for v in d["history"]], int(d["it_done"]),
-            bool(d["converged"]))
 
 
 def _second_difference_operator(positions):
@@ -317,8 +265,7 @@ def _curvature_residual(xv, LW, n_profile, curvature_lambda):
     return np.sqrt(curvature_lambda) * c / ub, G
 
 
-def _gn_inner(fwd, s_nodes, s_edges, y, x0, x_a, Sa, Se, n_iter, lm, xtol, cost_rtol, ntol, verbose, checkpoint_path,
-              curvature_lambda):
+def _gn_inner(fwd, s_nodes, s_edges, y, x0, x_a, Sa, Se, n_iter, lm, xtol, cost_rtol, ntol, verbose, curvature_lambda):
     """Levenberg-Marquardt minimization of the cost on a fixed grid and layering; returns
     ``(x, K, Fx, history, converged)``.
 
@@ -327,9 +274,7 @@ def _gn_inner(fwd, s_nodes, s_edges, y, x0, x_a, Sa, Se, n_iter, lm, xtol, cost_
     descent is monotone, so the last iterate is the best (`docs/RETRIEVAL.md`, section Estimation). Each iterate is
     projected onto the bounds. Stops (each criterion None is off): the Newton decrement sqrt(g^T H^-1 g), the distance
     to the minimum of the quadratic model in posterior standard deviations, is at most ``ntol``; no step lowers J; J
-    falls by less than the fraction ``cost_rtol``; the step is below ``xtol`` relative; ``n_iter`` iterations. With
-    ``checkpoint_path`` each iteration is saved, and an existing checkpoint resumes the run (a converged one only
-    recomputes F and K at its state).
+    falls by less than the fraction ``cost_rtol``; the step is below ``xtol`` relative; ``n_iter`` iterations.
     """
     import time
     from scipy.linalg import solve
@@ -357,16 +302,12 @@ def _gn_inner(fwd, s_nodes, s_edges, y, x0, x_a, Sa, Se, n_iter, lm, xtol, cost_
             J += 0.5 * float(np.sum(curv(xv)[0] ** 2))
         return J, chi2, r
 
-    if checkpoint_path is not None and os.path.exists(checkpoint_path):
-        x, lm_cur, history, it_done, converged = _load_gn_checkpoint(checkpoint_path)
-    else:
-        x, lm_cur, history, it_done, converged = x0, max(float(lm), LM_MIN), None, 0, False
-    x = fwd.clamp(x, k)
+    x, lm_cur, it_done, converged = fwd.clamp(x0, k), max(float(lm), LM_MIN), 0, False
     Fx = np.asarray(fwd.forward(x, s_nodes, s_edges), float)
     K = np.asarray(fwd.jacobian(x, s_nodes, s_edges), float)
     J, chi2, r = cost(x, Fx)
-    history = [J] if history is None else history
-    log(f"start at iteration {it_done}: p={K.shape[1]} J={J:.4g} chi2={chi2:.4g} on {s_edges.size - 1} layers")
+    history = [J]
+    log(f"start: p={K.shape[1]} J={J:.4g} chi2={chi2:.4g} on {s_edges.size - 1} layers")
     while not converged and it_done < n_iter:
         H = K.T @ Se_inv @ K + Sa_inv
         rhs = K.T @ Se_inv @ r - Sa_inv @ (x - x_a)                       # -grad J
@@ -402,29 +343,25 @@ def _gn_inner(fwd, s_nodes, s_edges, y, x0, x_a, Sa, Se, n_iter, lm, xtol, cost_
                 log(f"iteration {it_done}: J={J:.4g} chi2={chi2:.4g} rel={rel:.2e} ({bt + 1} trial steps)")
                 it_done += 1
                 converged = (cost_rtol is not None and rel < cost_rtol) or step_small
-        if checkpoint_path is not None:
-            _save_gn_checkpoint(checkpoint_path, x, lm_cur, history, it_done, converged)
     return x, K, Fx, history, converged
 
 
 def gauss_newton_oe(fwd, y, s_nodes, s_edges, x_a, Sa, Se, *, eps, x0=None, n_iter=12, lm=0.0, xtol=1e-4,
-                    cost_rtol=None, ntol=None, verbose=False, checkpoint_path=None, curvature_lambda=0.0):
+                    cost_rtol=None, ntol=None, verbose=False, curvature_lambda=0.0):
     """The maximum a posteriori state on the grid ``s_nodes`` (Rodgers' optimal estimation, by Levenberg-Marquardt,
     `_gn_inner`) from ``x0`` (default ``x_a``), on the layer edges ``s_edges``; while the layering error at the
     solution exceeds ``eps``, the minimization goes on from there on the layer count the error predicts
     (`layers.tier`; `docs/RETRIEVAL.md`, sections Forward and Estimation). ``curvature_lambda`` > 0 adds the
-    adiabat-neutral curvature penalty. Each layering keeps its own checkpoint, ``<checkpoint_path>_L<layers>.ckpt.npz``.
-    Returns an `OEResult`."""
+    adiabat-neutral curvature penalty. Returns an `OEResult`."""
     s_nodes = np.asarray(s_nodes, float)
     p = len(s_nodes) + 2
     if np.shape(x_a) != (p,) or np.shape(Sa) != (p, p) or (x0 is not None and np.shape(x0) != (p,)):
         raise ValueError(f"the state on {len(s_nodes)} nodes has {p} entries: the nodes, r_base and tau_bot")
     x, history = np.asarray(x_a if x0 is None else x0, float), []
     while True:
-        ckpt = None if checkpoint_path is None else f"{checkpoint_path}_L{s_edges.size - 1}.ckpt.npz"
         x, K, Fx, run, converged = _gn_inner(
             fwd, s_nodes, s_edges, y, x, np.asarray(x_a, float), np.asarray(Sa, float), np.asarray(Se, float), n_iter,
-            lm, xtol, cost_rtol, ntol, verbose, ckpt, float(curvature_lambda))
+            lm, xtol, cost_rtol, ntol, verbose, float(curvature_lambda))
         history += run
         error = layers.layering_error(Fx, fwd.forward(x, s_nodes, layers.halved(s_edges)), Se)
         if error <= eps:
@@ -446,30 +383,17 @@ def remap_state(fwd, x, s_old, s_new):
 TWO_POINT = np.zeros(1)        # the grid of the adiabatic retrieval: the cloud top; the base is implicit
 
 
-def retrieve_tau_bot(fwd, y, Se, clim, s_nodes, eps):
+def retrieve_tau_bot(fwd, y, Se, clim, eps):
     """A quick estimate of tau_bot, with r_e pinned to the climatological adiabat (standard deviation 0.1 um): a few
     damped iterations on the full observation, which with r_e fixed the conservative bands dominate. It sets where the
     retrieval starts (`docs/RETRIEVAL.md`, section Estimation). ``eps`` goes to `choose_layering`.
     Returns ``(tau_bot, sigma)``, physical."""
-    x_a, Sa = _joint_prior(s_nodes, clim["r_top_mean"], clim["r_base_mean"], clim["tau_bot_mean"], 0.1, 0.1,
+    x_a, Sa = _joint_prior(TWO_POINT, clim["r_top_mean"], clim["r_base_mean"], clim["tau_bot_mean"], 0.1, 0.1,
                            clim["tau_bot_std"], 0.5, None)
-    res = gauss_newton_oe(fwd, y, s_nodes, choose_layering(fwd, x_a, s_nodes, Se, eps), x_a, Sa, Se,
+    res = gauss_newton_oe(fwd, y, TWO_POINT, choose_layering(fwd, x_a, TWO_POINT, Se, eps), x_a, Sa, Se,
                           eps=eps, n_iter=4, lm=1e-1, xtol=2e-2)
-    tau_bot = float(fwd.split(res.x, len(s_nodes))[2])
+    tau_bot = float(np.exp(res.x[-1]))
     return tau_bot, tau_bot * float(np.sqrt(posterior_diagnostics(res.K, res.Sa, res.Se).S_hat[-1, -1]))
-
-
-def retrieve_two_point(fwd, y, Se, clim, *, eps, corr_length=None, tau_pre=None, **gn_kw):
-    """The adiabatic (two-point) retrieval ``x = [ln r_top, ln r_base, ln tau_bot]`` with the climatological prior:
-    the first pass, whose solution is where the nodes of the multi-point retrieval are selected and from which it
-    starts (`docs/RETRIEVAL.md`, section Estimation). It starts at the pre-retrieved tau_bot (`retrieve_tau_bot`;
-    ``tau_pre = (tau_bot, sigma)`` if already done), on the layering `choose_layering` sets there.
-    ``gn_kw`` goes to `gauss_newton_oe`. Returns ``(result, tau_bot_pre, sigma_tau_bot_pre)``."""
-    tau0, sig0 = retrieve_tau_bot(fwd, y, Se, clim, TWO_POINT, eps) if tau_pre is None else tau_pre
-    x_a, Sa = make_climatology_prior(TWO_POINT, clim, corr_length)
-    x0 = make_climatology_prior(TWO_POINT, dict(clim, tau_bot_mean=tau0), corr_length)[0]
-    s_edges = choose_layering(fwd, x0, TWO_POINT, Se, eps)
-    return gauss_newton_oe(fwd, y, TWO_POINT, s_edges, x_a, Sa, Se, eps=eps, x0=x0, **gn_kw), tau0, sig0
 
 
 def layering_shift(fwd, res):
@@ -508,15 +432,11 @@ class Pool:
     K: np.ndarray
 
 
-def resolution_candidates(grid, tau_bot, h=0.5, s_max=0.98):
-    """Candidate node depths (normalized) at equal steps of the depth resolution: u(tau) = ln(RES_A + RES_B tau) / RES_B
-    counts resolution widths from the top, and the candidates are u(0) + k h, k >= 1 (two per width), down to ``s_max``
-    tau_bot. Candidates within 1 % in depth of a node of ``grid`` other than the top are dropped."""
-    u = lambda t: np.log(RES_A + RES_B * np.asarray(t, float)) / RES_B
-    n = int(np.floor((u(s_max * tau_bot) - u(0.0)) / h))
-    s = (np.exp(RES_B * (u(0.0) + h * np.arange(1, n + 1))) - RES_A) / RES_B / tau_bot
-    knots = np.asarray(grid, float)[1:]
-    return s[np.min(np.abs(np.log(s[:, None] / knots[None, :])), axis=1, initial=np.inf) > 0.01]
+def resolution_candidates(tau_bot):
+    """Candidate node depths (normalized), two per resolution width: u(0) + k / 2, k >= 1, down to 0.98 tau_bot, where
+    u(tau) = ln(RES_A + RES_B tau) / RES_B counts resolution widths."""
+    u0, u1 = np.log(RES_A + RES_B * np.array([0.0, 0.98 * tau_bot])) / RES_B
+    return (np.exp(RES_B * (u0 + 0.5 * np.arange(1, int((u1 - u0) / 0.5) + 1))) - RES_A) / RES_B / tau_bot
 
 
 def veiled_core_knots(tau_i, tau_bot):
@@ -528,23 +448,22 @@ def veiled_core_knots(tau_i, tau_bot):
     return (np.exp(RES_B * (u(tau_i) + k)) - RES_A) / RES_B / tau_bot
 
 
-def interface_depth(table, r_top, transport_depth):
-    """The optical depth of the veiled core's interface: where the transport depth (1 - g) tau reaches
-    ``transport_depth`` (1: the end of the forward drift; 1 - g/e: the e-folding of directional memory), g the asymmetry
-    factor of the table's first band (0.55 um, the deepest-seeing) at the cloud-top r_e (`docs/RETRIEVAL.md`, section
-    Node selection)."""
+def interface_depth(table, r_top):
+    """The optical depth of the veiled core's interface: where the transport depth (1 - g) tau reaches 1, the end of the
+    forward drift, g the asymmetry factor of the table's first band (0.55 um, the deepest-seeing) at the cloud-top r_e
+    (`docs/RETRIEVAL.md`, section Node selection)."""
     re = np.linspace(float(table["re_min"]), float(table["re_max"]), int(table["n_re"]))
-    return transport_depth / (1.0 - float(np.interp(r_top, re, np.asarray(table["leg"])[0, :, 1])))
+    return 1.0 / (1.0 - float(np.interp(r_top, re, np.asarray(table["leg"])[0, :, 1])))
 
 
-def candidate_pool(fwd, x, s_nodes, s_cand, Se, eps):
-    """The pool at the log state ``x`` on the grid ``s_nodes``: its knots, the candidates ``s_cand`` and the base, with
-    one forward-mode pass per column, on the layering `choose_layering` sets for the pool's knots.
-    Inserting a knot on an r_e^5-linear segment leaves the profile unchanged, so the Jacobian of the retrieval on any
-    subset of the pool is a product with the pool's (`reduced_jacobian`)."""
+def candidate_pool(fwd, x, s_cand, Se, eps):
+    """The pool at the two-point log state ``x``: the top, the candidates ``s_cand`` and the base, with one forward-mode
+    pass per column, on the layering `choose_layering` sets for the pool's knots. Inserting a knot on an r_e^5-linear
+    segment leaves the profile unchanged, so the Jacobian of the retrieval on any subset of the pool is a product with
+    the pool's (`node_transform`)."""
     tau_bot = float(np.exp(x[-1]))
-    s = np.unique(np.r_[s_nodes, s_cand, 1.0])
-    re = fwd.profile(x, s_nodes, s * tau_bot)
+    s = np.unique(np.r_[0.0, s_cand, 1.0])
+    re = fwd.profile(x, TWO_POINT, s * tau_bot)
     s_edges = choose_layering(fwd, np.log(np.append(re, tau_bot)), s[:-1], Se, eps)
     K = fwd.pool_jacobian(re, s, tau_bot, s_edges) * np.append(re, tau_bot)[None, :]   # To d / d ln r_e, ln tau_bot
     fwd.release_compiled()
@@ -567,47 +486,28 @@ def node_transform(pool, sel):
     return T
 
 
-def reduced_jacobian(pool, sel):
-    """The Jacobian of the retrieval on the pool nodes ``sel`` (state [nodes, r_base, tau_bot]), from the pool's."""
-    return pool.K @ node_transform(pool, sel)
-
-
-def _gn_drop(J, R, Sinv, p):
-    """Data-chi2 drop of one linearized MAP step for each whitened residual column of R, with the whitened Jacobian J,
-    the prior precision ``Sinv`` and the prior gradient ``p = Sinv (z0 - x_a)``."""
-    JD = J @ np.linalg.solve(J.T @ J + Sinv, J.T @ R - p[:, None])
-    return 2.0 * np.sum(R * JD, axis=0) - np.sum(JD ** 2, axis=0)
-
-
-def set_scores(pool, Lw, grid, adds, R, prior_builder):
-    """Predicted data-chi2 drop from inserting each knot set of ``adds`` (lists of s) into ``grid``, beyond that of the
-    same step on ``grid`` itself, for each whitened residual column of ``R`` (``Lw``: the whitened pool Jacobian). The
-    step uses the refit's own prior on the new grid, mean and correlations, so the score predicts what the refit can
-    deliver."""
-    def drop(g):
-        sel = np.array([int(np.argmin(np.abs(pool.s - v))) for v in g])
-        x_a, Sa = prior_builder(np.asarray(g, float))
-        z0 = np.r_[np.log(pool.re[np.r_[sel, pool.s.size - 1]]), np.log(pool.tau_bot)]
-        Sinv = np.linalg.inv(Sa)
-        return _gn_drop(Lw @ node_transform(pool, sel), R, Sinv, Sinv @ (z0 - x_a))
-    base = drop(np.asarray(grid, float))
-    return np.array([drop(np.sort(np.r_[grid, a])) - base for a in adds])
-
-
 def hybrid_test(pool, s_cand, y, Fx, Se, prior_builder, n_state, noisy):
-    """The hybrid's test at the solution ``Fx`` of the retrieval on the grid of the pool's first node (the two-point
-    retrieval): whether the measurement rejects it (`docs/RETRIEVAL.md`, section Node selection). It fires if
+    """The hybrid's test at the solution ``Fx`` of the two-point retrieval: whether the measurement rejects it
+    (`docs/RETRIEVAL.md`, section Node selection). It fires if
 
     - the chi2 gate: chi2 exceeds the 95th percentile of chi2 with ``m - n_state`` degrees of freedom (``noisy``), or
       for a noise-free measurement that percentile less the degrees of freedom (the excess at which noise would make
       the test fail half the time); or
-    - the best single insertion of a candidate ``s_cand`` is predicted to lower chi2 by at least 2 (`set_scores`).
+    - the best single insertion of a candidate ``s_cand`` is predicted to lower chi2 by at least 2: the drop of the
+      linearized refit under its own prior on the new grid, beyond that of the same step on the two-point grid.
     """
     from scipy.stats import chi2 as chi2_distribution
     L = np.linalg.cholesky(Se)
     Lw, r = np.linalg.solve(L, pool.K), np.linalg.solve(L, np.asarray(y, float) - np.asarray(Fx, float))
-    grid = pool.s[:1]
-    d = set_scores(pool, Lw, grid, [[s] for s in s_cand], r[:, None], prior_builder)[:, 0]
+
+    def drop(sel):                                                    # Of one linearized MAP step on the nodes ``sel``
+        x_a, Sa = prior_builder(pool.s[sel])
+        J, Sinv = Lw @ node_transform(pool, sel), np.linalg.inv(Sa)
+        z0 = np.log(np.r_[pool.re[sel], pool.re[-1], pool.tau_bot])
+        Jd = J @ np.linalg.solve(J.T @ J + Sinv, J.T @ r - Sinv @ (z0 - x_a))
+        return float(2.0 * r @ Jd - Jd @ Jd)
+
+    d = np.array([drop([0, j]) for j in np.searchsorted(pool.s, s_cand)]) - drop([0])
     dof = r.size - n_state
     q95 = float(chi2_distribution.ppf(0.95, dof))
     threshold = q95 if noisy else q95 - dof
@@ -617,22 +517,19 @@ def hybrid_test(pool, s_cand, y, Fx, Se, prior_builder, n_state, noisy):
                 dchi2_max=float(d[j]), rule2=bool(d[j] >= 2.0), fire=bool(chi2 > threshold or d[j] >= 2.0))
 
 
-def _dofs(F, Sa):
-    return float(np.trace(np.linalg.solve(F + np.linalg.inv(Sa), F)))
-
-
-def greedy_nodes(pool, Se, prior_builder, min_gain=0.5):
+def greedy_nodes(pool, Se, prior_builder, min_gain):
     """Greedy node selection on the pool: from the two-point grid (the top), add the candidate that most raises the
     DOFS of the retrieval on the resulting grid, under ``prior_builder(grid) -> (x_a, Sa)``, while that gain is at least
-    ``min_gain`` (the measurement then supplies at least half of the new degree of freedom). Scoring the grid the
-    retrieval would use makes the choice insensitive to how densely the pool samples a region.
+    ``min_gain``. Scoring the grid the retrieval would use makes the choice insensitive to how densely the pool samples a
+    region.
     Returns ``(sel, info)``: sorted pool indices (top first) and the order, gains and DOFS path."""
     P = pool.s.size
     F = pool.K.T @ np.linalg.solve(Se, pool.K)
 
     def dofs_of(sel):
         T = node_transform(pool, sel)
-        return _dofs(T.T @ F @ T, prior_builder(pool.s[sel])[1])
+        F_sel = T.T @ F @ T
+        return float(np.trace(np.linalg.solve(F_sel + np.linalg.inv(prior_builder(pool.s[sel])[1]), F_sel)))
 
     sel, order, gains, path = [0], [0], [], [dofs_of([0])]
     while len(sel) < P - 1:
@@ -654,30 +551,20 @@ def greedy_nodes(pool, Se, prior_builder, min_gain=0.5):
 @dataclass
 class Posterior:
     S_hat: np.ndarray          # posterior covariance
-    error: np.ndarray          # sqrt(diag(S_hat))
     A: np.ndarray              # averaging kernel matrix
     dofs: float                # degrees of freedom for signal, tr(A)
     sic: float                 # Shannon information content, bits
-    data_fraction: np.ndarray  # per state element: 1 - S_hat_ii / Sa_ii
 
 
 def posterior_diagnostics(K, Sa, Se):
-    """Rodgers' posterior: ``S_hat = (K^T Se^-1 K + Sa^-1)^-1``, ``A = S_hat K^T Se^-1 K``, DOFS = tr A,
-    SIC = 1/2 log2 |Sa| / |S_hat| (bits) and the fraction of each element's variance the measurement removes."""
+    """Rodgers' posterior: ``S_hat = (K^T Se^-1 K + Sa^-1)^-1``, ``A = S_hat K^T Se^-1 K``, DOFS = tr A and
+    SIC = 1/2 log2 |Sa| / |S_hat| (bits)."""
     K, Sa = np.asarray(K, float), np.asarray(Sa, float)
     KtSeK = K.T @ np.linalg.solve(np.asarray(Se, float), K)
     S_hat = np.linalg.inv(KtSeK + np.linalg.inv(Sa))
     A = S_hat @ KtSeK
     sic = 0.5 * (np.linalg.slogdet(Sa)[1] - np.linalg.slogdet(S_hat)[1]) / np.log(2.0)
-    return Posterior(S_hat=S_hat, error=np.sqrt(np.diag(S_hat)), A=A, dofs=float(np.trace(A)), sic=float(sic),
-                     data_fraction=1.0 - np.diag(S_hat) / np.diag(Sa))
-
-
-def dofs_by_component(post, n_nodes):
-    """The DOFS split into the profile nodes, r_base and tau_bot (the diagonal of A)."""
-    d = np.diag(np.asarray(post.A, float))
-    return dict(profile=float(d[:n_nodes].sum()), profile_nodes=d[:n_nodes].copy(), r_base=float(d[n_nodes]),
-                tau_bot=float(d[n_nodes + 1]), total=float(d.sum()))
+    return Posterior(S_hat=S_hat, A=A, dofs=float(np.trace(A)), sic=float(sic))
 
 
 # ============================================================================

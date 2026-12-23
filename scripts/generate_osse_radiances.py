@@ -32,7 +32,6 @@ runtime_setup.setup()                                                      # Bef
 from JAXDISORT import layers, osse_config as oc, vocals_io as vio         # noqa: E402
 from JAXDISORT.retrieval_oe import RetrievalForward                       # noqa: E402
 
-TAU_BOT_OK = (0.3, 100.0)                      # Profiles outside are segmentation artifacts
 FIELDS = ("y", "tau", "re", "r_base", "tau_bot", "lwc", "altitude", "flight")
 START = 32                                     # Layers of the start layering
 RESOLVED_STREAMS, RESOLVED_LAYERS, RESOLVED_GAUSS = (256, 512, 1024), 4, 16
@@ -53,10 +52,10 @@ def generate_one(index, out_dir):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     truth = vio.load_all_profiles(oc.VOCALS_DATA)[index]
-    _, sig = oc.signature()
+    sig = oc.signature()
     rec = dict(index=index, flight=truth.flight, signature_hash=sig)
     t0 = time.time()
-    if TAU_BOT_OK[0] <= truth.tau_bot <= TAU_BOT_OK[1] and truth.tau.size >= 5:
+    if truth.usable:
         fwd = oc.build_forward(oc.load_optics(oc.OPTICS_CACHE), "full", band_batch=1, correction=None)
         s_nodes, x, edges = _truth_state(truth)
         y = np.asarray(fwd.forward(x, s_nodes, edges), float)
@@ -65,7 +64,7 @@ def generate_one(index, out_dir):
             fwd.release_compiled()                     # Every layering compiles anew
             edges = layers.halved(edges)
             y_fine = np.asarray(fwd.forward(x, s_nodes, edges), float)
-            errors.append(layers.layering_error(y, y_fine, oc.noise().Se(y_fine, n_bands=oc.NB)))
+            errors.append(layers.layering_error(y, y_fine, oc.noise_covariance(y_fine)))
             y = y_fine
             print(f"[{index}] {edges.size - 1} layers: the error of the previous layering is {errors[-1]:.3g}",
                   flush=True)
@@ -83,7 +82,7 @@ def stream_correction(index, out_dir):
     """The stream correction of profile ``index`` (a GPU's memory holds it up to the 128 layers of the start
     layerings): <out_dir>/streams_<index>.npz, nothing for a degenerate profile."""
     truth = vio.load_all_profiles(oc.VOCALS_DATA)[index]
-    if not (TAU_BOT_OK[0] <= truth.tau_bot <= TAU_BOT_OK[1] and truth.tau.size >= 5):
+    if not truth.usable:
         return
     table = oc.load_optics(oc.OPTICS_CACHE)
     s_nodes, x, edges = _truth_state(truth)
@@ -92,7 +91,7 @@ def stream_correction(index, out_dir):
         fwd = oc.build_forward(table, "full", band_batch=1, NQuad=NQuad, NFourier=NFourier, correction=None)
         y[NQuad] = np.asarray(fwd.forward(x, s_nodes, edges), float)
         fwd.release_compiled()
-    np.savez(Path(out_dir) / f"streams_{index}.npz", index=index, signature_hash=oc.signature()[1],
+    np.savez(Path(out_dir) / f"streams_{index}.npz", index=index, signature_hash=oc.signature(),
              correction=y[oc.TRUTH_NQUAD] - y[oc.NQUAD])
     print(f"[{index}] stream correction at {edges.size - 1} layers", flush=True)
 
@@ -101,7 +100,7 @@ def resolved_correction(index, out_dir):
     """The resolved part of the stream correction of profile ``index``: <out_dir>/resolved_<index>.npz, nothing for a
     degenerate profile. On one CPU core a profile takes 1 to 6 minutes and up to 23 GB (1024 streams)."""
     truth = vio.load_all_profiles(oc.VOCALS_DATA)[index]
-    if not (TAU_BOT_OK[0] <= truth.tau_bot <= TAU_BOT_OK[1] and truth.tau.size >= 5):
+    if not truth.usable:
         return
     table = oc.load_optics(oc.OPTICS_CACHE)
     s_nodes, x, _ = _truth_state(truth)
@@ -125,7 +124,7 @@ def resolved_correction(index, out_dir):
                 y.append(np.asarray(fwd.forward(x, s_nodes, edges), float))
                 fwd.release_compiled()
             correction[b] = y[0] - y[1]
-    np.savez(Path(out_dir) / f"resolved_{index}.npz", index=index, signature_hash=oc.signature()[1],
+    np.savez(Path(out_dir) / f"resolved_{index}.npz", index=index, signature_hash=oc.signature(),
              correction=correction.reshape(-1), n_b=np.array(n_b))
     print(f"[{index}] resolved streams per band {n_b}", flush=True)
 
@@ -133,7 +132,7 @@ def resolved_correction(index, out_dir):
 def consolidate(out_dir, out_npz):
     """Merges the profiles of ``out_dir`` with their stream corrections and the corrections' resolved parts, which must
     share this observing system and one truth tolerance."""
-    _, want = oc.signature()
+    want = oc.signature()
     merged, tols = dict(signature_hash=want), set()
     for f in sorted(Path(out_dir).glob("osse_*.npz")):
         d, c, r = (np.load(f.with_name(f.name.replace("osse_", part))) for part in ("osse_", "streams_", "resolved_"))

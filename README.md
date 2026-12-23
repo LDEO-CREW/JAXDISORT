@@ -3,8 +3,8 @@
 **Branch `retrieval`**: JAXDISORT as on `main`, and the retrieval of cloud droplet effective-radius profiles r_e(τ) from
 multi-band, multi-angle reflectances at the top of the atmosphere (an observing-system simulation on VOCALS-REx in-situ
 profiles). `JAXDISORT.retrieval_oe` holds the forward model on `jaxdisort`, optimal estimation by Levenberg-Marquardt,
-the hybrid node selection and the posterior diagnostics, with `layers`, `optics_table`, `noise_model`, `vocals_io`,
-`osse_config` and `runtime_setup`. The scripts in `scripts/` run one profile end to end (`retrieval_worker.py`), make
+the hybrid node selection and the posterior diagnostics, with `layers`, `optics_table`, `vocals_io`, `osse_config` and
+`runtime_setup`. The scripts in `scripts/` run one profile end to end (`retrieval_worker.py`), make
 the truth radiances (`generate_osse_radiances.py`) and analyze and plot the results; `pip install ".[retrieval]"` adds
 what they need. The method is in `docs/RETRIEVAL.md`; status, decisions and measurements are in `docs/PORT_NOTES.md`,
 *Stage 2*. `pytest pydisotest/retrieval_test.py` runs the retrieval test, the 12 test profiles end to end, which needs
